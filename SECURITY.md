@@ -25,7 +25,7 @@ We aim to acknowledge reports within a few business days and will coordinate a f
 |---|---|---|---|
 | **Peer dependencies** | `react`, `react-dom`, `three` | The host app (required) | Host lockfile / their upgrades. We keep these external so the host has a single React and a single `three`. |
 | **Bundled runtime** | Foxglove/MCAP codecs, Dockview, Radix, `sql.js`, `js-yaml` (via `@foxglove/rosbag2`), `protobufjs`, `fflate` (direct), etc. | **Nobody extra** — compiled into `dist-lib` | Advisories in these packages are **runtime** for the SPA and for embedders. They do **not** appear in the host `npm ls` graph. A fix ships only when we rebuild and publish. |
-| **Toolchain** | Vite, ESLint, TypeScript, Playwright, Autoprefixer, api-extractor, … | Maintainers and CI | Affects this repo’s install and builds, not the published widget, unless a tool is accidentally bundled. |
+| **Toolchain** | Vite, ESLint, TypeScript, Playwright, api-extractor, … | Maintainers and CI | Affects this repo’s install and builds, not the published widget, unless a tool is accidentally bundled. |
 
 Consequences:
 

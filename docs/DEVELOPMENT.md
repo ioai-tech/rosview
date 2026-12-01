@@ -88,7 +88,7 @@ npm run test:e2e
 1. Open  
    `http://localhost:5173/?url=/examples/test_5s.mcap`  
    Confirm Dockview loads; no fatal console errors.
-2. Sidebar shows Topics / Data / Tags (or localized equivalents).
+2. Sidebar shows Topics / Data / Quality / Settings (or localized equivalents).
 3. Switch to **Data** if multiple sources are present; the successfully loaded row is highlighted.
 4. Open `/`, upload or drag a local `.mcap`; confirm load succeeds.
 

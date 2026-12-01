@@ -56,7 +56,10 @@ Manifest format:
 |-----|-------------|
 | **Topics** | Lists all topics in the recording — name, message type, frequency, message count. Click a topic to add the appropriate panel. |
 | **Data** | Lists loaded files/datasets. Click to switch the active recording. |
-| **Annotations** | Manage interval labels and markers for data review workflows. |
+| **Quality** | Shows data-quality scan diagnostics (clock gaps, frame drops, topic coverage). |
+| **Settings** | Per-panel configuration for the currently focused panel. |
+
+Additional sidebar tabs (such as custom annotation workflows) can be contributed by host applications via the `extensions` prop.
 
 #### 2.3 Customising the layout
 
@@ -76,7 +79,7 @@ Click anywhere on the timeline to seek to that point. The semi-transparent regio
 
 #### 3.2 Playback speed
 
-Use the speed selector on the right of the playback bar: `0.1×` `0.25×` `0.5×` `1×` `2×` `4×` `8×` or **Max**.
+Use the speed selector on the right of the playback bar: `0.1×` `0.25×` `0.5×` `1×` `2×` `4×` `8×` or `10×`.
 
 #### 3.3 Step controls
 
@@ -84,15 +87,9 @@ Use the step buttons (or keyboard arrows) to advance or rewind one frame at a ti
 
 ---
 
-### 4. Annotation System
+### 4. Host Extensions (Annotations & Custom Overlays)
 
-Open the **Annotations** sidebar tab to use the built-in interval labeling workflow.
-
-- **Create interval**: Drag on the timeline to mark a time range, then fill in the label form.
-- **Mark current time**: Click **"Add Marker"** to tag the current playback position.
-- **Jump to annotation**: Click any entry in the annotation list to seek to that point.
-- **Export**: Click **"Export"** to download all annotations as a JSON file compatible with data pipelines.
-- **Import**: Load previously exported annotations or annotations from an external tool.
+When `@ioai/rosview` is embedded in a host application, custom sidebar tabs (such as interval annotations) and timeline overlays are supplied via the `extensions` prop. See [`docs/API.md`](docs/API.md#extension-api) for details.
 
 ---
 
@@ -101,10 +98,8 @@ Open the **Annotations** sidebar tab to use the built-in interval labeling workf
 | Key | Action |
 |-----|--------|
 | `Space` | Play / Pause |
-| `←` / `→` | Step backward / forward one frame |
+| `←` / `→` | Step backward / forward one frame (`Alt` + `←`/`→` for time step) |
 | `[` / `]` | Decrease / increase playback speed |
-| `Home` | Jump to start |
-| `End` | Jump to end |
 
 ---
 
