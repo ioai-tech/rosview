@@ -137,6 +137,28 @@ describe('decodeRawImage', () => {
     ).toThrow(/NV12 image data/);
   });
 
+  it('decodes all four 8-bit Bayer patterns statically without dynamic eval', () => {
+    const run = (encoding: string, data: number[]) => {
+      const output = new Uint8ClampedArray(2 * 2 * 4);
+      decodeRawImage({ encoding, width: 2, height: 2, step: 2, data: new Uint8Array(data) }, output);
+      return Array.from(output);
+    };
+
+    // r=10, g0=20, g1=30, b=40 -> top row [10,20,40,255]x2, bottom row [10,30,40,255]x2
+    const expected = [10, 20, 40, 255, 10, 20, 40, 255, 10, 30, 40, 255, 10, 30, 40, 255];
+    expect(run('bayer_rggb8', [10, 20, 30, 40])).toEqual(expected);
+    expect(run('bayer_bggr8', [40, 20, 30, 10])).toEqual(expected);
+    expect(run('bayer_gbrg8', [20, 40, 10, 30])).toEqual(expected);
+    expect(run('bayer_grbg8', [20, 10, 40, 30])).toEqual(expected);
+  });
+
+  it('throws when Bayer row step is smaller than width', () => {
+    const output = new Uint8ClampedArray(2 * 2 * 4);
+    expect(() =>
+      decodeRawImage({ encoding: 'bayer_rggb8', width: 2, height: 2, step: 1, data: new Uint8Array(4) }, output),
+    ).toThrow(/Bayer image row step/);
+  });
+
   it('throws on unsupported encoding', () => {
     const output = new Uint8ClampedArray(4);
     expect(() =>

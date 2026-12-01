@@ -27,6 +27,7 @@ import { MessageCursor } from "./MessageCursor";
 import { RemoteRangeFile, isMessagePort } from '@/infra/range/rangeHandle';
 import type { LoadProgress } from "./types";
 import type { TransportDiagnostics, WorkerTransportConfig } from "./transport";
+import { resolveCursorTransportConfig } from "./transport";
 import { SharedPayloadRing } from "./sharedPayloadRing";
 import { resolveRemoteCacheBytes } from './remoteCacheConfig';
 import { fromNano, toNano } from '@/shared/utils/time';
@@ -241,13 +242,7 @@ export class McapWorkerImpl implements IWorkerSerializedSourceWorker {
     }
     const iterator = this._source.messageIterator(args);
     const isRangeScan = args.endTime != undefined;
-    // Bounded range scans (H.264 bootstrap, Plot windows) must never write into
-    // the live playback SharedPayloadRing, or they can wrap its 24 slots and
-    // evict in-flight playback keyframes.
-    const transportConfig =
-      isRangeScan && this._transportConfig.mode === "sab"
-        ? { ...this._transportConfig, mode: "transfer" as const, payloadRing: undefined }
-        : this._transportConfig;
+    const transportConfig = resolveCursorTransportConfig(this._transportConfig, isRangeScan);
     const cursorOptions = {
       ...transportConfig,
       latestOnlyTopics: args.latestOnlyTopics,

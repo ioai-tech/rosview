@@ -16,6 +16,7 @@ import type {
   SourceInitProgressCallback,
 } from './types';
 import type { TransportDiagnostics, WorkerTransportConfig } from './transport';
+import { resolveCursorTransportConfig } from './transport';
 import { SharedPayloadRing } from './sharedPayloadRing';
 import { MessageCursor } from './MessageCursor';
 import { Hdf5IterableSource } from '@/infra/sources/hdf5/Hdf5IterableSource';
@@ -86,8 +87,9 @@ export class Hdf5WorkerImpl implements IWorkerSerializedSourceWorker {
   getMessageCursor(args: MessageIteratorArgs): Promise<IMessageCursor<unknown>> {
     if (!this._source) throw new Error('Hdf5Worker: not initialized');
     const iterator = this._source.messageIterator(args);
+    const transportConfig = resolveCursorTransportConfig(this._transportConfig, args.endTime != undefined);
     return Promise.resolve(Comlink.proxy(new MessageCursor(iterator, {
-      ...this._transportConfig,
+      ...transportConfig,
       latestOnlyTopics: args.latestOnlyTopics,
     })));
   }

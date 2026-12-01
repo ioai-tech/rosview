@@ -163,28 +163,32 @@ export function usePlayerLifecycle(props: RosViewerProps, args: UsePlayerLifecyc
         if (cancelled) return;
         const group = groupsLive[idx];
 
-        let preparedMembers: CombinedSourceMember[];
-        try {
-          const prepared = await Promise.all(
-            group.members.map((ds) =>
-              prepareSourceMember(ds, autoDataQualityScan, {
-                renewal,
-                connection,
-                persist: persistence !== 'off',
-                // A source key names one recording: with several remote sources it would be ambiguous.
-                sourceKey:
-                  datasetsRef.current.filter((d) => d.kind === 'url').length === 1
-                    ? sourceKeyRef.current
-                    : undefined,
-              }),
-            ),
-          );
-          preparedMembers = prepared.map((p) => p.member);
-        } catch (err) {
+        const settled = await Promise.allSettled(
+          group.members.map((ds) =>
+            prepareSourceMember(ds, autoDataQualityScan, {
+              renewal,
+              connection,
+              persist: persistence !== 'off',
+              // A source key names one recording: with several remote sources it would be ambiguous.
+              sourceKey:
+                datasetsRef.current.filter((d) => d.kind === 'url').length === 1
+                  ? sourceKeyRef.current
+                  : undefined,
+            }),
+          ),
+        );
+        const firstRejection = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+        if (firstRejection) {
+          for (const r of settled) {
+            if (r.status === 'fulfilled') r.value.member.source.terminate();
+          }
           if (cancelled) return;
-          lastErr = err;
+          lastErr = firstRejection.reason;
           continue;
         }
+        const preparedMembers = settled.map(
+          (r) => (r as PromiseFulfilledResult<{ member: CombinedSourceMember }>).value.member,
+        );
         if (cancelled) {
           for (const m of preparedMembers) m.source.terminate();
           return;

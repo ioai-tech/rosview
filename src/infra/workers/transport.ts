@@ -41,3 +41,18 @@ export function isSharedPayloadRef(value: unknown): value is SharedPayloadRef {
   return (value as SharedPayloadRef).__embodiflowSharedPayloadRef === true;
 }
 
+/**
+ * Bounded range scans (H.264 bootstrap, Plot/Align/Timeline windows) must never
+ * write into the live playback SharedPayloadRing, or they can wrap its slots and
+ * evict in-flight playback keyframes.
+ */
+export function resolveCursorTransportConfig(
+  config: WorkerTransportConfig,
+  isRangeScan: boolean,
+): WorkerTransportConfig {
+  if (isRangeScan && config.mode === "sab") {
+    return { ...config, mode: "transfer", payloadRing: undefined };
+  }
+  return config;
+}
+

@@ -47,7 +47,7 @@ const EMPTY_DATASET: PlotDataset = {
 };
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === 'AbortError';
+  return (error instanceof DOMException || error instanceof Error) && error.name === 'AbortError';
 }
 
 export interface UsePlotPanelDataArgs {
@@ -100,24 +100,32 @@ export function usePlotPanelData({
       setWindowRange(null);
       return;
     }
-    const recentre = (): void => {
-      const current = useMessagePipelineStore.getState().playerState.activeData?.currentTime ?? startTime;
+    const edge = BigInt(REMOTE_PLOT_EDGE_SEC) * 1_000_000_000n;
+    const startNs = toNano(startTime);
+    const endNs = toNano(endTime);
+    let currentRange: { start: Time; end: Time } | null = null;
+    const recentreAt = (current: Time): void => {
       const center = toNano(current);
-      setWindowRange((prev) => {
-        if (prev) {
-          const edge = BigInt(REMOTE_PLOT_EDGE_SEC) * 1_000_000_000n;
-          const atStart = toNano(prev.start) <= toNano(startTime);
-          const atEnd = toNano(prev.end) >= toNano(endTime);
-          const lowOk = atStart || center - toNano(prev.start) > edge;
-          const highOk = atEnd || toNano(prev.end) - center > edge;
-          if (center >= toNano(prev.start) && center <= toNano(prev.end) && lowOk && highOk) return prev;
-        }
-        return clampWindow(center, startTime, endTime);
-      });
+      if (currentRange) {
+        const prevStart = toNano(currentRange.start);
+        const prevEnd = toNano(currentRange.end);
+        const atStart = prevStart <= startNs;
+        const atEnd = prevEnd >= endNs;
+        const lowOk = atStart || center - prevStart > edge;
+        const highOk = atEnd || prevEnd - center > edge;
+        if (center >= prevStart && center <= prevEnd && lowOk && highOk) return;
+      }
+      currentRange = clampWindow(center, startTime, endTime);
+      setWindowRange(currentRange);
     };
-    recentre();
-    return useMessagePipelineStore.subscribe(recentre);
-  }, [windowed, startTime, endTime]);
+    const readCurrent = (): Time =>
+      player.getCurrentTime?.() ?? useMessagePipelineStore.getState().playerState.activeData?.currentTime ?? startTime;
+    recentreAt(readCurrent());
+    if (typeof player.subscribeCurrentTime === 'function') {
+      return player.subscribeCurrentTime(recentreAt);
+    }
+    return useMessagePipelineStore.subscribe(() => recentreAt(readCurrent()));
+  }, [player, windowed, startTime, endTime]);
 
   const dataConfigKey = useMemo(() => plotDataConfigKey(config), [config]);
   const enabledSeriesKey = useMemo(() => plotEnabledSeriesKey(config), [config]);
@@ -247,7 +255,7 @@ export function usePlotPanelData({
       maxMessages,
       // A remote window is read coarse to fine around the playhead: its whole shape shows early.
       focus: windowed
-        ? (useMessagePipelineStore.getState().playerState.activeData?.currentTime ?? startTime)
+        ? (player.getCurrentTime?.() ?? useMessagePipelineStore.getState().playerState.activeData?.currentTime ?? startTime)
         : undefined,
       onBatch: ({ messages }) => {
         accumulator.append(messages);
@@ -260,7 +268,7 @@ export function usePlotPanelData({
         flushDataset();
       })
       .catch((err: unknown) => {
-        if (!isAbortError(err)) {
+        if (!controller.signal.aborted && !isAbortError(err)) {
           // What was read before the failure stays on the chart; the error says the rest is missing.
           cancelDatasetFlush();
           flushDataset();

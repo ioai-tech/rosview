@@ -325,7 +325,7 @@ export const ImagePanel: React.FC<ImagePanelProps> = (props) => {
       if (!targetTime) {
         return false;
       }
-      const generation = h264BootstrapGenerationRef.current;
+      const generation = ++h264BootstrapGenerationRef.current;
       h264BootstrapInFlightRef.current = true;
       h264BootstrapTargetTimeRef.current = targetTime;
       h264BootstrapPreserveFrameRef.current = preserveFrame;
@@ -506,7 +506,7 @@ export const ImagePanel: React.FC<ImagePanelProps> = (props) => {
           h264BootstrapTargetTimeRef.current = time;
           h264BootstrapPreserveFrameRef.current = true;
           h264BufferedLiveRef.current = [];
-          const generation = h264BootstrapGenerationRef.current;
+          const generation = ++h264BootstrapGenerationRef.current;
           const controller = new AbortController();
           h264SeekRepairAbortRef.current = controller;
           void (async () => {
