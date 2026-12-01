@@ -22,7 +22,8 @@ const packageDir = path.dirname(fileURLToPath(import.meta.url));
 
 /** Keep React and three outside the library ESM chunk so the host supplies a single copy. */
 function libExternal(id: string): boolean {
-  if (id === 'react' || id === 'react-dom' || id === 'react/jsx-runtime') return true;
+  if (id === 'react' || id.startsWith('react/')) return true;
+  if (id === 'react-dom' || id.startsWith('react-dom/')) return true;
   if (id === 'three' || id.startsWith('three/')) return true;
   return false;
 }

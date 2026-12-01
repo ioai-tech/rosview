@@ -15,7 +15,7 @@ updates:
       # security updates. Do not add `versions` on this rule: combining
       # versions and update-types also filters security PRs.
       # Deferred majors (dedicated migration, not a bot PR): dockview 8,
-      # Tailwind 4, TypeScript 7, Vitest 5, react-intl 12.
+      # TypeScript 7, Vitest 5, react-intl 12.
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
     groups:
@@ -23,7 +23,7 @@ updates:
       # the published package is pre-bundled; group by role, not by npm
       # production vs development (the production group would be empty).
       # Groups stay minor/patch so a later removal of the major ignore cannot
-      # drop dockview 8 / Tailwind 4 / TypeScript 7 into one failing bulk PR.
+      # drop dockview 8 / TypeScript 7 into one failing bulk PR.
       peer-and-types:
         update-types:
           - "minor"
@@ -42,6 +42,7 @@ updates:
         patterns:
           - "@foxglove/*"
           - "@mcap/*"
+          - "@msgpack/*"
           - "@ioai/*"
           - "@radix-ui/*"
           - "dockview*"

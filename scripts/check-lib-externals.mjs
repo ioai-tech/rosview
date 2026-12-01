@@ -14,6 +14,10 @@ const FORBIDDEN = ['@react-three', 'react-reconciler', 'three-stdlib'];
 
 /** ESM import of host `three` (package or subpath). */
 const THREE_EXTERNAL_RE = /(?:from|import)\s+['"]three(?:\/[^'"]*)?['"]/g;
+/** ESM import of host `react` (package or subpath). */
+const REACT_EXTERNAL_RE = /(?:from|import)\s+['"]react(?:\/[^'"]*)?['"]/g;
+/** ESM import of host `react-dom` (package or subpath). */
+const REACT_DOM_EXTERNAL_RE = /(?:from|import)\s+['"]react-dom(?:\/[^'"]*)?['"]/g;
 
 /**
  * @param {string} dir
@@ -44,6 +48,8 @@ if (files.length === 0) {
 
 const errors = [];
 const threeExternalFiles = [];
+const reactExternalFiles = [];
+const reactDomExternalFiles = [];
 
 for (const file of files) {
   const rel = path.relative(ROOT, file);
@@ -56,6 +62,10 @@ for (const file of files) {
   if (file.endsWith('.js')) {
     THREE_EXTERNAL_RE.lastIndex = 0;
     if (THREE_EXTERNAL_RE.test(content)) threeExternalFiles.push(rel);
+    REACT_EXTERNAL_RE.lastIndex = 0;
+    if (REACT_EXTERNAL_RE.test(content)) reactExternalFiles.push(rel);
+    REACT_DOM_EXTERNAL_RE.lastIndex = 0;
+    if (REACT_DOM_EXTERNAL_RE.test(content)) reactDomExternalFiles.push(rel);
   }
 }
 
@@ -63,6 +73,12 @@ if (threeExternalFiles.length === 0) {
   errors.push(
     'no external `three` imports found in dist-lib/**/*.js (from "three" / from \'three\' / from "three/…"); three appears inlined',
   );
+}
+if (reactExternalFiles.length === 0) {
+  errors.push('no external `react` imports found in dist-lib/**/*.js; react appears inlined');
+}
+if (reactDomExternalFiles.length === 0) {
+  errors.push('no external `react-dom` imports found in dist-lib/**/*.js; react-dom appears inlined');
 }
 
 if (errors.length > 0) {
@@ -72,5 +88,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  `check-lib-externals: ok (${files.length} files; three external in ${threeExternalFiles.length} js chunks)`,
+  `check-lib-externals: ok (${files.length} files; three in ${threeExternalFiles.length}, react in ${reactExternalFiles.length}, react-dom in ${reactDomExternalFiles.length} js chunks)`,
 );

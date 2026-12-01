@@ -11,26 +11,22 @@
  */
 @layer theme, base, components, utilities;
 @import 'tailwindcss/theme.css' layer(theme);
-/* `source(none)` turns off automatic detection (binary fixtures, docs, specs);
-   the explicit `@source` list below is the only input. */
 @import 'tailwindcss/utilities.css' layer(utilities);
 
 /*
  * Files scanned for class names (was `content` in tailwind.config.js).
- * Automatic detection stays off: binary fixtures, docs and specs must never
- * enter the candidate pool, and `*.test.*` stays excluded because plot paths
- * such as `numbers[-2:-1]` parse as arbitrary properties and emit invalid CSS
- * during minification.
+ * `*.test.*` stays excluded because plot paths such as `numbers[-2:-1]` parse
+ * as arbitrary properties and emit invalid CSS during minification.
  */
 @source '../index.html';
 @source './';
 @source not './**/*.test.{ts,tsx}';
 
 /*
- * Automatic detection is still on for everything else in the repository, so the
- * paths that are not styling sources are excluded explicitly: specs, fixtures,
- * docs and build scripts would otherwise inject arbitrary-property candidates
- * such as `[browser:pageerror]` into the bundle.
+ * Automatic detection is still on for the rest of the repository, so paths
+ * that are not styling sources are excluded explicitly: specs, fixtures, docs
+ * and build scripts would otherwise inject arbitrary-property candidates such
+ * as `[browser:pageerror]` into the bundle.
  */
 @source not '../tests';
 @source not '../test-fixtures';
@@ -187,7 +183,7 @@
   }
 }
 
-/* ── Scoped preflight (tailwind preflight: false in tailwind.config.js) ──
+/* ── Scoped preflight (replaces Tailwind's global Preflight) ────────────
    Limited to #rosview-root so resets never touch the host page.
    Do not zero borders on every element: libraries such as uPlot and Dockview
    rely on their own border chrome. Instead, initialize only Tailwind border

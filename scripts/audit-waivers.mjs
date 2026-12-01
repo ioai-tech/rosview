@@ -88,3 +88,103 @@ export function waivedInProduction(productionVulnerabilities, waivers) {
   }
   return [...found];
 }
+
+/** Simple wildcard match (`*` matches any substring) used for Dependabot group patterns. */
+export function matchPackagePattern(name, pattern) {
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+  return new RegExp(`^${escaped}$`).test(name);
+}
+
+/**
+ * Extract the `patterns` list of a named Dependabot group from `.github/dependabot.yml`.
+ */
+export function parseDependabotGroupPatterns(yamlText, groupName) {
+  const lines = yamlText.split(/\r?\n/);
+  const groupRe = new RegExp(`^(\\s*)${groupName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\s*$`);
+  let groupIndent = -1;
+  let inPatterns = false;
+  let patternsIndent = -1;
+  const patterns = [];
+
+  for (const raw of lines) {
+    const line = raw.replace(/#.*$/, '');
+    if (!line.trim()) continue;
+    const indent = line.match(/^(\s*)/)[1].length;
+    if (groupIndent === -1) {
+      const m = line.match(groupRe);
+      if (m) groupIndent = m[1].length;
+      continue;
+    }
+    if (indent <= groupIndent) break;
+    if (!inPatterns) {
+      if (line.trim() === 'patterns:') {
+        inPatterns = true;
+        patternsIndent = indent;
+      }
+      continue;
+    }
+    if (indent <= patternsIndent) break;
+    const item = line.trim().match(/^-\s*["']?([^"'\s]+)["']?\s*$/);
+    if (item) patterns.push(item[1]);
+  }
+  return patterns;
+}
+
+/** Resolve a package name from a lockfile package key using Node's nested node_modules lookup. */
+function resolveLockfilePackageKey(packages, fromKey, depName) {
+  let base = fromKey;
+  while (true) {
+    const candidate = base ? `${base}/node_modules/${depName}` : `node_modules/${depName}`;
+    if (Object.hasOwn(packages, candidate)) return candidate;
+    if (!base) return null;
+    const idx = base.lastIndexOf('/node_modules/');
+    base = idx === -1 ? '' : base.slice(0, idx);
+  }
+}
+
+/** Package name for a lockfile key like `node_modules/a/node_modules/@scope/b`. */
+function packageNameFromLockfileKey(key) {
+  const idx = key.lastIndexOf('node_modules/');
+  return idx === -1 ? key : key.slice(idx + 'node_modules/'.length);
+}
+
+/**
+ * Collect all package names reachable in `package-lock.json` (`packages` map) starting from `rootNames`.
+ */
+export function collectReachablePackages(lockfilePackages, rootNames) {
+  const visitedKeys = new Set();
+  const names = new Set();
+  const stack = [];
+  for (const name of rootNames) {
+    const key = resolveLockfilePackageKey(lockfilePackages, '', name);
+    if (key) stack.push(key);
+  }
+  while (stack.length > 0) {
+    const key = stack.pop();
+    if (visitedKeys.has(key)) continue;
+    visitedKeys.add(key);
+    names.add(packageNameFromLockfileKey(key));
+    const entry = lockfilePackages[key];
+    if (!entry) continue;
+    for (const deps of [entry.dependencies, entry.optionalDependencies]) {
+      if (!deps) continue;
+      for (const depName of Object.keys(deps)) {
+        const nextKey = resolveLockfilePackageKey(lockfilePackages, key, depName);
+        if (nextKey && !visitedKeys.has(nextKey)) stack.push(nextKey);
+      }
+    }
+  }
+  return names;
+}
+
+/** Waived advisory ids reachable from any package in `bundledPackages`. */
+export function waivedInBundledRuntime(vulnerabilities, waivers, bundledPackages) {
+  const found = new Set();
+  for (const name of Object.keys(vulnerabilities)) {
+    if (!bundledPackages.has(name)) continue;
+    for (const adv of reachableAdvisories(vulnerabilities, name)) {
+      if (adv.id && waivers.has(adv.id)) found.add(adv.id);
+    }
+  }
+  return [...found];
+}
