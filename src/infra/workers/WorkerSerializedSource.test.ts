@@ -5,6 +5,7 @@ import {
   WorkerSerializedSource,
   WorkerSourceCancelledError,
 } from './WorkerSerializedSource';
+import { resolveCursorTransportConfig } from './transport';
 
 const mockInitialization: Initialization = {
   topics: [],
@@ -20,6 +21,9 @@ type MockRemote = {
   initialize: ReturnType<typeof vi.fn>;
   configureTransport: ReturnType<typeof vi.fn>;
   getTransportDiagnostics: ReturnType<typeof vi.fn>;
+  getAdjacentMessage: ReturnType<typeof vi.fn>;
+  startDataQualityScan: ReturnType<typeof vi.fn>;
+  getDataQualityReport: ReturnType<typeof vi.fn>;
 };
 
 let mockRemote: MockRemote;
@@ -72,6 +76,9 @@ describe('WorkerSerializedSource.initialize', () => {
       initialize: vi.fn(),
       configureTransport: vi.fn(),
       getTransportDiagnostics: vi.fn(),
+      getAdjacentMessage: vi.fn(),
+      startDataQualityScan: vi.fn(),
+      getDataQualityReport: vi.fn(),
     };
   });
 
@@ -147,5 +154,44 @@ describe('WorkerSerializedSource.initialize', () => {
     dispatchWorkerError('Worker script failed');
 
     await expect(pending).rejects.toThrow('Worker script failed');
+  });
+
+  it('rejects getAdjacentMessage and data quality RPCs when the worker crashes', async () => {
+    mockRemote.getAdjacentMessage.mockReturnValue(new Promise(() => undefined));
+    mockRemote.startDataQualityScan.mockReturnValue(new Promise(() => undefined));
+    mockRemote.getDataQualityReport.mockReturnValue(new Promise(() => undefined));
+
+    const source = new WorkerSerializedSource(createMockWorker());
+    const p1 = source.getAdjacentMessage({ topics: ['/a'], time: { sec: 0, nsec: 0 }, direction: 'next' });
+    const p2 = source.startDataQualityScan();
+    const p3 = source.getDataQualityReport();
+
+    await Promise.resolve();
+    dispatchWorkerError('Worker crashed');
+
+    await expect(p1).rejects.toThrow('Worker crashed');
+    await expect(p2).rejects.toThrow('Worker crashed');
+    await expect(p3).rejects.toThrow('Worker crashed');
+  });
+});
+
+describe('resolveCursorTransportConfig', () => {
+  it('downgrades sab mode to transfer for bounded range scans while keeping open playback on sab', () => {
+    const sabConfig = {
+      mode: 'sab' as const,
+      binaryPayloadThresholdBytes: 64 * 1024,
+      payloadRing: {
+        control: new ArrayBuffer(64) as unknown as SharedArrayBuffer,
+        data: new ArrayBuffer(1024) as unknown as SharedArrayBuffer,
+        slotCount: 24,
+        slotSizeBytes: 32,
+      },
+    };
+    expect(resolveCursorTransportConfig(sabConfig, false)).toBe(sabConfig);
+    expect(resolveCursorTransportConfig(sabConfig, true)).toEqual({
+      mode: 'transfer',
+      binaryPayloadThresholdBytes: 64 * 1024,
+      payloadRing: undefined,
+    });
   });
 });

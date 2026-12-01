@@ -20,6 +20,7 @@ import { MessageCursor } from "./MessageCursor";
 import { RemoteRangeFile, isMessagePort } from '@/infra/range/rangeHandle';
 import type { LoadProgress } from "./types";
 import type { TransportDiagnostics, WorkerTransportConfig } from "./transport";
+import { resolveCursorTransportConfig } from "./transport";
 import { SharedPayloadRing } from "./sharedPayloadRing";
 import { DataQualityScanController } from './dataQualityScanController';
 import { trackInitProgress } from './throttledInitProgress';
@@ -93,8 +94,9 @@ export class BagWorker implements IWorkerSerializedSourceWorker {
     if (!this._source) throw new Error("Not initialized");
 
     const iterator = this._source.messageIterator(args);
+    const transportConfig = resolveCursorTransportConfig(this._transportConfig, args.endTime != undefined);
     return Promise.resolve(Comlink.proxy(new MessageCursor(iterator, {
-      ...this._transportConfig,
+      ...transportConfig,
       latestOnlyTopics: args.latestOnlyTopics,
     })));
   }

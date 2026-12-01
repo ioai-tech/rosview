@@ -158,30 +158,39 @@ export async function prepareSourceMember(
   const worker = await createWorkerForExtension(ext);
   worker.onerror = (ev) => console.error('MAIN: Worker error', ev);
   let exposed: ExposedRangeSource | undefined;
-  if (ds.kind === 'url' && ds.url && usesRangeSource(ext)) {
-    rangeBlockCache.setMaxBytes(resolveRemoteCacheBytes());
-    const renewal = remoteOptions.renewal;
-    const rangeSource = new RangeSource({
-      url: ds.url,
-      resolveUrl: resolveBrowserHttpUrl,
-      sourceKey: remoteOptions.sourceKey,
-      knownTotalBytes: ds.sizeBytes,
-      renewal,
-      connection: remoteOptions.connection,
-      stallTimeoutMs: e2eStallTimeoutMs(),
-    });
-    exposed = exposeRangeSource(rangeSource, {
-      indexKey: remoteOptions.sourceKey,
-      renewUrl: renewal
-        ? async (failed) => ((await renewal.renew(rangeSource, failed)) ? rangeSource.getUrl() : undefined)
-        : undefined,
-    });
+  try {
+    if (ds.kind === 'url' && ds.url && usesRangeSource(ext)) {
+      rangeBlockCache.setMaxBytes(resolveRemoteCacheBytes());
+      const renewal = remoteOptions.renewal;
+      const rangeSource = new RangeSource({
+        url: ds.url,
+        resolveUrl: resolveBrowserHttpUrl,
+        sourceKey: remoteOptions.sourceKey,
+        knownTotalBytes: ds.sizeBytes,
+        renewal,
+        connection: remoteOptions.connection,
+        stallTimeoutMs: e2eStallTimeoutMs(),
+      });
+      exposed = exposeRangeSource(rangeSource, {
+        indexKey: remoteOptions.sourceKey,
+        renewUrl: renewal
+          ? async (failed) => ((await renewal.renew(rangeSource, failed)) ? rangeSource.getUrl() : undefined)
+          : undefined,
+      });
+    }
+    const initArgs = await buildInitArgsForDataset(ds, ext, autoDataQualityScan, exposed ? { exposed } : undefined);
+    if (remoteOptions.persist === false) initArgs.persistIndex = false;
+    const source = new WorkerSerializedSource(worker);
+    if (exposed) {
+      const exposedToDispose = exposed;
+      source.addDisposer(() => exposedToDispose.dispose());
+    }
+    return { member: { label: ds.name, source, initArgs }, ext };
+  } catch (err) {
+    exposed?.dispose();
+    worker.terminate();
+    throw err;
   }
-  const initArgs = await buildInitArgsForDataset(ds, ext, autoDataQualityScan, exposed ? { exposed } : undefined);
-  if (remoteOptions.persist === false) initArgs.persistIndex = false;
-  const source = new WorkerSerializedSource(worker);
-  if (exposed) source.addDisposer(() => exposed.dispose());
-  return { member: { label: ds.name, source, initArgs }, ext };
 }
 
 /** Try indices in order: startIdx .. end-1, then 0 .. startIdx-1 */

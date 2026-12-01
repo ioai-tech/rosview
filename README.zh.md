@@ -38,12 +38,12 @@
 - **多格式** — MCAP · ROS 1 `.bag` · ROS 2 `.db3` · HDF5 `.h5/.hdf5` · BVH 骨骼动画
   - 无索引 MCAP（无 summary，如流式写入或被截断的录制）会在加载时自动建立索引
   - 全身遥操作 MCAP（`whole_body.frame`，如 Unitree G1 + Dex3）会被拆分为相机、关节状态和基座位姿话题
-  - 无索引 MCAP 的索引会缓存在 IndexedDB 中，再次打开（包括 HTTP 远程文件）无需重新扫描
+  - 无索引 MCAP 的索引在本地文件下缓存在 IndexedDB 中、远程 HTTP 录制下缓存在当前标签页内存中，再次打开无需重新扫描
 - **内置机器人模型** — 录制中有匹配的关节状态但没有 `robot_description` 时，3D 面板会自动加载内置的 Unitree G1 URDF
 - **Worker 解析** — 专用 Web Worker + Comlink；主线程尽量不被阻塞
 - **HTTP Range 流式加载** — 无需整文件下载即可开始回放
 - **多面板布局** — 基于 DockView 的可拖拽、可停靠面板
-- **可视化面板** — 图像（H.264）、3D（点云、URDF、TF）、Plot（uPlot）、关节、地图、音频、RawMessages、TopicGraph、位姿
+- **可视化面板** — 图像（H.264）、3D（点云、URDF、TF）、Plot（uPlot）、关节、对齐（Align）、时间线（Timeline）、音频、RawMessages、TopicGraph、位姿、URDF 调试
 - **Foxglove 布局兼容** — 导入 / 导出 Foxglove Studio 布局
 - **国际化** — English · 简体中文 · 日本語
 - **明 / 暗 / 跟随系统** 主题
@@ -172,10 +172,8 @@ export function FileLoader() {
 | 按键 | 作用 |
 |------|------|
 | `Space` | 播放 / 暂停 |
-| `←` / `→` | 上一帧 / 下一帧 |
+| `←` / `→` | 上一帧 / 下一帧（`Alt` + `←`/`→` 按时间步进） |
 | `[` / `]` | 减速 / 加速 |
-| `Home` | 跳到开头 |
-| `End` | 跳到结尾 |
 
 ---
 

@@ -147,8 +147,7 @@ export const AudioPanel: React.FC<AudioPanelProps> = (props) => {
     }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.fillStyle = 'hsl(var(--muted))';
-    ctx.fillRect(0, 0, w, h);
+    ctx.clearRect(0, 0, w, h);
     const samples = wave.getSamples();
     if (samples.length < 2) return;
     const first = samples[0];

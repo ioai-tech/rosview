@@ -89,7 +89,6 @@ export default defineConfig({
       '@ioai/wasm-zstd',
       '@mcap/browser',
       '@mcap/core',
-      'eventemitter3',
       'flatbuffers/js/flexbuffers.js',
       'intervals-fn',
       'lz4js',

@@ -40,12 +40,12 @@ Supports **MCAP**, **ROS 1 bag**, **ROS 2 db3**, **HDF5**, and **BVH** files. Av
 - **Multi-format** — MCAP · ROS 1 `.bag` · ROS 2 `.db3` · HDF5 `.h5/.hdf5` · BVH skeletal animation
   - Unindexed MCAP (no summary, e.g. streamed or truncated recordings) is indexed on load
   - Whole-body teleop MCAP (`whole_body.frame`, e.g. Unitree G1 + Dex3) is split into camera, joint-state and base-pose topics
-  - Unindexed MCAP indexes are cached in IndexedDB, so reopening a recording (even over HTTP) skips the rescan
+  - Unindexed MCAP indexes are cached in IndexedDB for local files and in tab memory for remote HTTP recordings, so reopening skips the rescan
 - **Bundled robot models** — the 3D panel loads a bundled Unitree G1 URDF when a recording has matching joint states but no `robot_description`
 - **Zero-copy parsing** — dedicated Web Workers + Comlink; main thread is never blocked
 - **HTTP Range streaming** — load remote files without downloading them in full
 - **Multi-panel layout** — draggable, dockable panels powered by DockView
-- **Visualization panels** — Image (H.264), 3D (point clouds, URDF, TF), Plot (uPlot), Joints, Map, Audio, RawMessages, TopicGraph, Pose
+- **Visualization panels** — Image (H.264), 3D (point clouds, URDF, TF), Plot (uPlot), Joints, Align, Timeline, Audio, RawMessages, TopicGraph, Pose, URDF Debug
 - **Internationalization** — English · Simplified Chinese · Japanese
 - **Dark / light / system** theme
 - **Extension API** — register third-party sidebar tabs and playback-track overlay regions
@@ -173,10 +173,8 @@ All formats are parsed entirely in the browser via Web Workers — no server-sid
 | Key | Action |
 |-----|--------|
 | `Space` | Play / Pause |
-| `←` / `→` | Step backward / forward one frame |
+| `←` / `→` | Step backward / forward one frame (`Alt` + `←`/`→` for time step) |
 | `[` / `]` | Decrease / increase playback speed |
-| `Home` | Jump to start |
-| `End` | Jump to end |
 
 ---
 

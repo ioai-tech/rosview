@@ -255,6 +255,7 @@ const RobotPreview: React.FC<RobotPreviewProps> = ({
           resolveMeshUrl,
           meshUpAxis,
           warn: (meshUrl, reason) => {
+            if (cancelled) return;
             buildIssuesRef.current.push({ url: meshUrl, reason });
             onMeshIssue?.(meshUrl, reason);
           },
@@ -280,6 +281,7 @@ const RobotPreview: React.FC<RobotPreviewProps> = ({
         onMeshLoadProgressChange?.(null);
         reportBuildResult(model);
       } catch (error) {
+        if (cancelled) return;
         const message = error instanceof Error ? error.message : String(error);
         buildIssuesRef.current.push({ url: 'urdf', reason: message });
         onMeshIssue?.('urdf', message);

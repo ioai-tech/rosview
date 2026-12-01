@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateAudit, isBlockingSeverity, parseAuditReport, waivedInProduction } from './audit-waivers.mjs';
+import {
+  collectReachablePackages,
+  evaluateAudit,
+  isBlockingSeverity,
+  matchPackagePattern,
+  parseAuditReport,
+  parseDependabotGroupPatterns,
+  waivedInBundledRuntime,
+  waivedInProduction,
+} from './audit-waivers.mjs';
 
 const adv = (id, severity = 'high') => ({ url: `https://github.com/advisories/${id}`, severity });
 const waivers = new Set(['GHSA-AAAA-AAAA-AAAA']);
@@ -82,5 +91,55 @@ describe('waivedInProduction', () => {
   it('ignores unwaived advisories and an empty production graph', () => {
     expect(waivedInProduction({ x: { via: [adv('GHSA-BBBB-BBBB-BBBB')] } }, waivers)).toEqual([]);
     expect(waivedInProduction({}, waivers)).toEqual([]);
+  });
+});
+
+describe('bundled-runtime waiver guard', () => {
+  it('parses group patterns from dependabot.yml and matches wildcards', () => {
+    const yaml = `
+    groups:
+      bundled-runtime:
+        update-types:
+          - "minor"
+        patterns:
+          - "@foxglove/*"
+          - "dockview*"
+          - "fflate"
+      toolchain:
+        patterns:
+          - "*"
+`;
+    const patterns = parseDependabotGroupPatterns(yaml, 'bundled-runtime');
+    expect(patterns).toEqual(['@foxglove/*', 'dockview*', 'fflate']);
+    expect(matchPackagePattern('@foxglove/rosbag2', '@foxglove/*')).toBe(true);
+    expect(matchPackagePattern('dockview-core', 'dockview*')).toBe(true);
+    expect(matchPackagePattern('vite', 'fflate')).toBe(false);
+  });
+
+  it('collects transitive dependencies across hoisted and nested node_modules', () => {
+    const packages = {
+      'node_modules/@foxglove/rosbag2': { dependencies: { 'js-yaml': '^4.0.0' } },
+      'node_modules/js-yaml': { dependencies: { argparse: '^2.0.0' } },
+      'node_modules/js-yaml/node_modules/argparse': {},
+      'node_modules/vite': { dependencies: { picomatch: '^4.0.0' } },
+      'node_modules/picomatch': {},
+    };
+    const bundled = collectReachablePackages(packages, ['@foxglove/rosbag2']);
+    expect([...bundled].sort()).toEqual(['@foxglove/rosbag2', 'argparse', 'js-yaml']);
+  });
+
+  it('flags a waived advisory reachable from bundled runtime packages, not toolchain-only ones', () => {
+    const bundled = new Set(['@foxglove/rosbag2', 'js-yaml']);
+    const toolchainOnly = {
+      picomatch: { severity: 'high', via: [adv('GHSA-AAAA-AAAA-AAAA')] },
+      vite: { severity: 'high', via: ['picomatch'] },
+    };
+    expect(waivedInBundledRuntime(toolchainOnly, waivers, bundled)).toEqual([]);
+
+    const leaked = {
+      'js-yaml': { severity: 'high', via: [adv('GHSA-AAAA-AAAA-AAAA')] },
+      '@foxglove/rosbag2': { severity: 'high', via: ['js-yaml'] },
+    };
+    expect(waivedInBundledRuntime(leaked, waivers, bundled)).toEqual(['GHSA-AAAA-AAAA-AAAA']);
   });
 });

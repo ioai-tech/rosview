@@ -18,11 +18,37 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { advisoryId, evaluateAudit, parseAuditReport, waivedInProduction } from './audit-waivers.mjs';
+import {
+  advisoryId,
+  collectReachablePackages,
+  evaluateAudit,
+  matchPackagePattern,
+  parseAuditReport,
+  parseDependabotGroupPatterns,
+  waivedInBundledRuntime,
+  waivedInProduction,
+} from './audit-waivers.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SECURITY_POLICY = path.join(ROOT, 'SECURITY.md');
+const DEPENDABOT_CONFIG = path.join(ROOT, '.github/dependabot.yml');
+const LOCKFILE = path.join(ROOT, 'package-lock.json');
 const WAIVER_SECTION = '## Dependency vulnerabilities';
+
+/** Package names reachable from the `bundled-runtime` group (bundled into `dist-lib`). */
+function readBundledRuntimePackages() {
+  const yaml = fs.readFileSync(DEPENDABOT_CONFIG, 'utf8');
+  const patterns = parseDependabotGroupPatterns(yaml, 'bundled-runtime');
+  if (patterns.length === 0) {
+    throw new Error('bundled-runtime group patterns not found in .github/dependabot.yml');
+  }
+  const lockfile = JSON.parse(fs.readFileSync(LOCKFILE, 'utf8'));
+  const packages = lockfile.packages ?? {};
+  const rootMeta = packages[''] ?? {};
+  const direct = Object.keys({ ...(rootMeta.dependencies ?? {}), ...(rootMeta.devDependencies ?? {}) });
+  const roots = direct.filter((name) => patterns.some((p) => matchPackagePattern(name, p)));
+  return collectReachablePackages(packages, roots);
+}
 
 /** GHSA ids documented in SECURITY.md. */
 function readWaivers() {
@@ -60,9 +86,13 @@ function main() {
   const reportable = names.filter((n) => verdict.get(n).blocking);
   const failing = reportable.filter((n) => verdict.get(n).failing);
 
-  // A waiver covers the toolchain only: none of its advisories may reach the production graph.
+  // A waiver covers the toolchain only: none of its advisories may reach the production
+  // graph OR any package bundled into dist-lib (all runtime deps live in devDependencies).
   const production = runAudit(['--omit=dev']);
-  const leaked = waivedInProduction(production.vulnerabilities, waivers);
+  const leakedProd = waivedInProduction(production.vulnerabilities, waivers);
+  const bundledPackages = readBundledRuntimePackages();
+  const leakedBundled = waivedInBundledRuntime(vulnerabilities, waivers, bundledPackages);
+  const leaked = [...new Set([...leakedProd, ...leakedBundled])];
 
   console.log(`npm audit: ${names.length} advisories, ${reportable.length} blocking`);
   for (const name of reportable) {
@@ -89,7 +119,9 @@ function main() {
   }
 
   if (leaked.length > 0) {
-    console.error(`\nwaived advisory ${leaked.join(', ')} reaches the production graph; a waiver must stay toolchain-only.`);
+    console.error(
+      `\nwaived advisory ${leaked.join(', ')} reaches the production or bundled-runtime graph; a waiver must stay toolchain-only.`,
+    );
     process.exit(1);
   }
   if (failing.length > 0) {

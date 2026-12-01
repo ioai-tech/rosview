@@ -2,7 +2,7 @@
 
 > Simplified Chinese: [API.zh.md](API.zh.md)
 
-This document covers the complete public API of `@ioai/rosview` v1.2.0.
+This document covers the public API of `@ioai/rosview` (main entrypoint and `@ioai/rosview/urdf-preview` subpath).
 
 Before using this package, install peer dependencies in your host app: `react` and `react-dom` ≥ 19.2 (including 19.3), and `three`. `@react-three/fiber` and `@react-three/drei` are not required. Uninstall them if they were added only for ROSView; keep them as host dependencies if your app still uses R3F for its own canvases. Other runtime libraries are bundled in the package; do not add them as extra host dependencies. See [EMBEDDING.md](EMBEDDING.md).
 
@@ -288,6 +288,17 @@ writePreferences({ theme: 'dark', language: 'en' });
 
 ---
 
+### clearCache()
+
+```ts
+import { clearCache } from '@ioai/rosview';
+clearCache();
+```
+
+Drops all cached remote recording bytes from the in-tab memory LRU cache and aborts in-flight range requests (call on logout or data erasure).
+
+---
+
 ## Dataset Utilities
 
 ```ts
@@ -468,6 +479,27 @@ function MyCustomPanel() {
 ```
 
 The selector function receives `MessagePipelineState` and should return a stable (memoized) value to avoid unnecessary re-renders.
+
+---
+
+## URDF Preview Subpath (`@ioai/rosview/urdf-preview`)
+
+Standalone 3D URDF preview component and helpers without mounting the full playback workspace:
+
+```tsx
+import {
+  UrdfDebugPreview,
+  createMeshResolver,
+  buildLocalMeshUrlMap,
+  revokeMeshUrlMap,
+  prepareUrdfForPreview,
+  extractUrdfJointDescriptors,
+  extractPackageNameFromUrdf,
+} from '@ioai/rosview/urdf-preview';
+import '@ioai/rosview/style.css';
+```
+
+Types exported from `@ioai/rosview/urdf-preview`: `UrdfDebugPreviewProps`, `UrdfPreviewBuildResult`, `UrdfPreviewIssue`, `MeshLoadProgress`, `MeshUpAxis`, `MeshResolverOptions`, `MeshStrategy`, `UrdfJointDescriptor`, `JointStateMsg`.
 
 ---
 

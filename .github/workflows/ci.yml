@@ -32,7 +32,14 @@ jobs:
           node-version: '24'
           cache: 'npm'
       - run: npm ci
-      - run: npx playwright install chromium --with-deps
+      - name: Install Playwright Chromium
+        run: |
+          for attempt in 1 2 3; do
+            npx playwright install chromium --with-deps && exit 0
+            echo "Playwright install attempt ${attempt} failed; retrying..." >&2
+            sleep 5
+          done
+          exit 1
       - name: Generate E2E fixtures
         # The `mcap` CLI is a local-only debugging tool (not installed in
         # CI): scripts/gen-test-mcap-filtered.mjs detects its absence and

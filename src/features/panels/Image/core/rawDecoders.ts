@@ -371,78 +371,175 @@ function decodeMono16(
   }
 }
 
-function makeSpecializedDecodeBayer(
-  tl: string,
-  tr: string,
-  bl: string,
-  br: string,
-): (
+function assertBayerStep(step: number, width: number): void {
+  if (step < width) {
+    throw new Error(`Bayer image row step (${step}) must be at least width (${width})`);
+  }
+}
+
+function decodeBayerRGGB8(
   data: Uint8Array,
   width: number,
   height: number,
   step: number,
   output: Uint8ClampedArray,
-) => void {
-  // Specialized per-pattern decoders; dynamic body is data-only (tl/tr/bl/br captured in closure scope).
-  // eslint-disable-next-line @typescript-eslint/no-implied-eval -- Bayer decode hot path uses parameterized Function template
-  return new Function(
-    'data',
-    'width',
-    'height',
-    'step',
-    'output',
-    `
-      if (step < width) {
-        throw new Error(\`Bayer image row step (\${step}) must be at least width (\${width})\`);
-      }
-      for (let i = 0; i < height / 2; i++) {
-        let inIdx = i * 2 * step;
-        let outTopIdx = i * 2 * width * 4;
-        let outBottomIdx = (i * 2 + 1) * width * 4;
-        for (let j = 0; j < width / 2; j++) {
-          const tl = data[inIdx++];
-          const tr = data[inIdx++];
-          const bl = data[inIdx + step - 2];
-          const br = data[inIdx + step - 1];
+): void {
+  assertBayerStep(step, width);
+  const halfH = Math.floor(height / 2);
+  const halfW = Math.floor(width / 2);
+  for (let i = 0; i < halfH; i++) {
+    let inIdx = i * 2 * step;
+    let outTopIdx = i * 2 * width * 4;
+    let outBottomIdx = (i * 2 + 1) * width * 4;
+    for (let j = 0; j < halfW; j++) {
+      const r = data[inIdx++];
+      const g0 = data[inIdx++];
+      const g1 = data[inIdx + step - 2];
+      const b = data[inIdx + step - 1];
 
-          const ${tl} = tl;
-          const ${tr} = tr;
-          const ${bl} = bl;
-          const ${br} = br;
+      output[outTopIdx++] = r;
+      output[outTopIdx++] = g0;
+      output[outTopIdx++] = b;
+      output[outTopIdx++] = 255;
+      output[outTopIdx++] = r;
+      output[outTopIdx++] = g0;
+      output[outTopIdx++] = b;
+      output[outTopIdx++] = 255;
 
-          output[outTopIdx++] = r;
-          output[outTopIdx++] = g0;
-          output[outTopIdx++] = b;
-          output[outTopIdx++] = 255;
-          output[outTopIdx++] = r;
-          output[outTopIdx++] = g0;
-          output[outTopIdx++] = b;
-          output[outTopIdx++] = 255;
-
-          output[outBottomIdx++] = r;
-          output[outBottomIdx++] = g1;
-          output[outBottomIdx++] = b;
-          output[outBottomIdx++] = 255;
-          output[outBottomIdx++] = r;
-          output[outBottomIdx++] = g1;
-          output[outBottomIdx++] = b;
-          output[outBottomIdx++] = 255;
-        }
-      }
-    `,
-  ) as (
-    data: Uint8Array,
-    width: number,
-    height: number,
-    step: number,
-    output: Uint8ClampedArray,
-  ) => void;
+      output[outBottomIdx++] = r;
+      output[outBottomIdx++] = g1;
+      output[outBottomIdx++] = b;
+      output[outBottomIdx++] = 255;
+      output[outBottomIdx++] = r;
+      output[outBottomIdx++] = g1;
+      output[outBottomIdx++] = b;
+      output[outBottomIdx++] = 255;
+    }
+  }
 }
 
-const decodeBayerRGGB8 = makeSpecializedDecodeBayer('r', 'g0', 'g1', 'b');
-const decodeBayerBGGR8 = makeSpecializedDecodeBayer('b', 'g0', 'g1', 'r');
-const decodeBayerGBRG8 = makeSpecializedDecodeBayer('g0', 'b', 'r', 'g1');
-const decodeBayerGRBG8 = makeSpecializedDecodeBayer('g0', 'r', 'b', 'g1');
+function decodeBayerBGGR8(
+  data: Uint8Array,
+  width: number,
+  height: number,
+  step: number,
+  output: Uint8ClampedArray,
+): void {
+  assertBayerStep(step, width);
+  const halfH = Math.floor(height / 2);
+  const halfW = Math.floor(width / 2);
+  for (let i = 0; i < halfH; i++) {
+    let inIdx = i * 2 * step;
+    let outTopIdx = i * 2 * width * 4;
+    let outBottomIdx = (i * 2 + 1) * width * 4;
+    for (let j = 0; j < halfW; j++) {
+      const b = data[inIdx++];
+      const g0 = data[inIdx++];
+      const g1 = data[inIdx + step - 2];
+      const r = data[inIdx + step - 1];
+
+      output[outTopIdx++] = r;
+      output[outTopIdx++] = g0;
+      output[outTopIdx++] = b;
+      output[outTopIdx++] = 255;
+      output[outTopIdx++] = r;
+      output[outTopIdx++] = g0;
+      output[outTopIdx++] = b;
+      output[outTopIdx++] = 255;
+
+      output[outBottomIdx++] = r;
+      output[outBottomIdx++] = g1;
+      output[outBottomIdx++] = b;
+      output[outBottomIdx++] = 255;
+      output[outBottomIdx++] = r;
+      output[outBottomIdx++] = g1;
+      output[outBottomIdx++] = b;
+      output[outBottomIdx++] = 255;
+    }
+  }
+}
+
+function decodeBayerGBRG8(
+  data: Uint8Array,
+  width: number,
+  height: number,
+  step: number,
+  output: Uint8ClampedArray,
+): void {
+  assertBayerStep(step, width);
+  const halfH = Math.floor(height / 2);
+  const halfW = Math.floor(width / 2);
+  for (let i = 0; i < halfH; i++) {
+    let inIdx = i * 2 * step;
+    let outTopIdx = i * 2 * width * 4;
+    let outBottomIdx = (i * 2 + 1) * width * 4;
+    for (let j = 0; j < halfW; j++) {
+      const g0 = data[inIdx++];
+      const b = data[inIdx++];
+      const r = data[inIdx + step - 2];
+      const g1 = data[inIdx + step - 1];
+
+      output[outTopIdx++] = r;
+      output[outTopIdx++] = g0;
+      output[outTopIdx++] = b;
+      output[outTopIdx++] = 255;
+      output[outTopIdx++] = r;
+      output[outTopIdx++] = g0;
+      output[outTopIdx++] = b;
+      output[outTopIdx++] = 255;
+
+      output[outBottomIdx++] = r;
+      output[outBottomIdx++] = g1;
+      output[outBottomIdx++] = b;
+      output[outBottomIdx++] = 255;
+      output[outBottomIdx++] = r;
+      output[outBottomIdx++] = g1;
+      output[outBottomIdx++] = b;
+      output[outBottomIdx++] = 255;
+    }
+  }
+}
+
+function decodeBayerGRBG8(
+  data: Uint8Array,
+  width: number,
+  height: number,
+  step: number,
+  output: Uint8ClampedArray,
+): void {
+  assertBayerStep(step, width);
+  const halfH = Math.floor(height / 2);
+  const halfW = Math.floor(width / 2);
+  for (let i = 0; i < halfH; i++) {
+    let inIdx = i * 2 * step;
+    let outTopIdx = i * 2 * width * 4;
+    let outBottomIdx = (i * 2 + 1) * width * 4;
+    for (let j = 0; j < halfW; j++) {
+      const g0 = data[inIdx++];
+      const r = data[inIdx++];
+      const b = data[inIdx + step - 2];
+      const g1 = data[inIdx + step - 1];
+
+      output[outTopIdx++] = r;
+      output[outTopIdx++] = g0;
+      output[outTopIdx++] = b;
+      output[outTopIdx++] = 255;
+      output[outTopIdx++] = r;
+      output[outTopIdx++] = g0;
+      output[outTopIdx++] = b;
+      output[outTopIdx++] = 255;
+
+      output[outBottomIdx++] = r;
+      output[outBottomIdx++] = g1;
+      output[outBottomIdx++] = b;
+      output[outBottomIdx++] = 255;
+      output[outBottomIdx++] = r;
+      output[outBottomIdx++] = g1;
+      output[outBottomIdx++] = b;
+      output[outBottomIdx++] = 255;
+    }
+  }
+}
 
 function normalizedEncoding(encoding: string): string {
   return encoding.trim().toLowerCase();

@@ -195,7 +195,7 @@ export class WorkerSerializedSource implements ISourceHandle {
   }
 
   async getAdjacentMessage(args: GetAdjacentMessageArgs): Promise<MessageEvent | null> {
-    return await this._remote.getAdjacentMessage(args);
+    return await this._raceWorkerFailure(this._remote.getAdjacentMessage(args));
   }
 
   async getReadBoundaries(args: ReadBoundariesArgs): Promise<Time[] | undefined> {
@@ -211,11 +211,11 @@ export class WorkerSerializedSource implements ISourceHandle {
   }
 
   async startDataQualityScan(): Promise<void> {
-    return await this._remote.startDataQualityScan();
+    return await this._raceWorkerFailure(this._remote.startDataQualityScan());
   }
 
   async getDataQualityReport(): Promise<DataQualityReport | undefined> {
-    return await this._remote.getDataQualityReport();
+    return await this._raceWorkerFailure(this._remote.getDataQualityReport());
   }
 
   resolveMessageBatch(messages: MessageEvent[]): MessageEvent[] {

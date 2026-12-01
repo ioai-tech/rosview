@@ -15,6 +15,7 @@ import type {
   SourceInitProgressCallback,
 } from "./types";
 import type { TransportDiagnostics, WorkerTransportConfig } from "./transport";
+import { resolveCursorTransportConfig } from "./transport";
 import { SharedPayloadRing } from "./sharedPayloadRing";
 import { MessageCursor } from "./MessageCursor";
 import { BvhIterableSource } from "@/infra/sources/bvh/BvhIterableSource";
@@ -72,10 +73,11 @@ export class BvhWorkerImpl implements IWorkerSerializedSourceWorker {
   getMessageCursor(args: MessageIteratorArgs): Promise<IMessageCursor<unknown>> {
     if (!this._source) throw new Error("BvhWorker: not initialized");
     const iterator = this._source.messageIterator(args);
+    const transportConfig = resolveCursorTransportConfig(this._transportConfig, args.endTime != undefined);
     return Promise.resolve(
       Comlink.proxy(
         new MessageCursor(iterator, {
-          ...this._transportConfig,
+          ...transportConfig,
           latestOnlyTopics: args.latestOnlyTopics,
         }),
       ),

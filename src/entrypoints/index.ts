@@ -1,5 +1,5 @@
 // ============================================================================
-// @ioai/rosview — Public API (v1.2.0)
+// @ioai/rosview — Public API
 // ============================================================================
 // Only symbols exported here are part of the stable public contract and
 // subject to semver guarantees. Internal modules may change without notice.

@@ -146,11 +146,28 @@ for (const locale of LOCALES) {
   }
 }
 
-// 2) Cross-locale parity per shard.
-const shards = listJsonShards('en');
-for (const shard of shards) {
+// 2) Cross-locale shard & key parity.
+const enShards = listJsonShards('en');
+const enShardSet = new Set(enShards);
+for (const locale of ['zh', 'ja']) {
+  const locShards = new Set(listJsonShards(locale));
+  for (const shard of enShards) {
+    if (!locShards.has(shard)) {
+      issues.push(`Missing shard "${locale}/${shard}" (present in en)`);
+    }
+  }
+  for (const shard of locShards) {
+    if (!enShardSet.has(shard)) {
+      issues.push(`Extra shard "${locale}/${shard}" (not in en)`);
+    }
+  }
+}
+
+for (const shard of enShards) {
   const enKeys = new Set(Object.keys(readShard('en', shard)));
   for (const locale of ['zh', 'ja']) {
+    const locPath = path.join(MESSAGES_DIR, locale, shard);
+    if (!fs.existsSync(locPath)) continue;
     const locKeys = new Set(Object.keys(readShard(locale, shard)));
     for (const key of enKeys) {
       if (!locKeys.has(key)) {
@@ -242,7 +259,7 @@ if (issues.length > 0) {
 const unusedCount = [...enKeys].filter((key) => !usedStaticIds.has(key)).length;
 console.log('[i18n] OK');
 console.log(`  locales: ${LOCALES.join(', ')}`);
-console.log(`  shards: ${shards.length} per locale`);
+console.log(`  shards: ${enShards.length} per locale`);
 console.log(`  total keys (en): ${enKeys.size}`);
 console.log(`  referenced keys (static + known dynamic): ${usedStaticIds.size}`);
 console.log(`  unused keys (en, informational): ${unusedCount}`);

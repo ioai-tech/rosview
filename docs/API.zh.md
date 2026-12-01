@@ -2,7 +2,7 @@
 
 > English: [API.md](API.md)
 
-本文档描述 `@ioai/rosview` v1.2.0 的完整公开 API。
+本文档描述 `@ioai/rosview`（主入口与 `@ioai/rosview/urdf-preview` 子路径）的完整公开 API。
 
 在使用该包前，请先在宿主应用安装 peer 依赖：`react` 与 `react-dom` ≥ 19.2（含 19.3），以及 `three`。`@react-three/fiber` 与 `@react-three/drei` 不再需要。若当初仅为 ROSView 安装它们，请卸载；若宿主自己的画布仍使用 R3F，请把 fiber/drei 留在宿主依赖中。其它运行时库已打进包内，不要在宿主里再装一份。详见 [EMBEDDING.zh.md](EMBEDDING.zh.md)。
 
@@ -288,6 +288,17 @@ writePreferences({ theme: 'dark', language: 'en' });
 
 ---
 
+### clearCache()
+
+```ts
+import { clearCache } from '@ioai/rosview';
+clearCache();
+```
+
+清空当前标签页内存 LRU 缓存中的所有远程录制字节并中止进行中的 Range 请求（建议在登出或数据删除时调用）。
+
+---
+
 ## 数据集工具
 
 ```ts
@@ -454,6 +465,27 @@ function MyCustomPanel() {
 ```
 
 选择器接收 `MessagePipelineState`，应返回稳定（可记忆化）的值，以减少不必要重渲染。
+
+---
+
+## URDF 预览子路径（`@ioai/rosview/urdf-preview`）
+
+无需挂载完整播放工作区即可单独使用 URDF 3D 预览组件与辅助函数：
+
+```tsx
+import {
+  UrdfDebugPreview,
+  createMeshResolver,
+  buildLocalMeshUrlMap,
+  revokeMeshUrlMap,
+  prepareUrdfForPreview,
+  extractUrdfJointDescriptors,
+  extractPackageNameFromUrdf,
+} from '@ioai/rosview/urdf-preview';
+import '@ioai/rosview/style.css';
+```
+
+同时导出类型：`UrdfDebugPreviewProps`、`UrdfPreviewBuildResult`、`UrdfPreviewIssue`、`MeshLoadProgress`、`MeshUpAxis`、`MeshResolverOptions`、`MeshStrategy`、`UrdfJointDescriptor`、`JointStateMsg`。
 
 ---
 

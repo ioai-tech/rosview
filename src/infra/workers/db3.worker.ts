@@ -19,6 +19,7 @@ import { withBuiltinTopicAdapters } from '@/infra/sources/adapters';
 import { MessageCursor } from "./MessageCursor";
 import type { LoadProgress } from "./types";
 import type { TransportDiagnostics, WorkerTransportConfig } from "./transport";
+import { resolveCursorTransportConfig } from "./transport";
 import { SharedPayloadRing } from "./sharedPayloadRing";
 import { DataQualityScanController } from './dataQualityScanController';
 import { RemoteRangeFile, isMessagePort } from '@/infra/range/rangeHandle';
@@ -72,8 +73,9 @@ export class Db3Worker implements IWorkerSerializedSourceWorker {
           : 0;
       report({ phase: "connecting", loadedBytes: 0, totalBytes: knownTotal });
       const handle = isMessagePort(args.rangePort) ? new RemoteRangeFile(args.rangePort) : undefined;
+      const rawUrl = handle ? await handle.remote.getUrl() : args.url;
       const data = await this._downloadToBytes(
-        resolveWorkerHttpUrl(handle ? await handle.remote.getUrl() : args.url),
+        rawUrl,
         knownTotal,
         report,
         handle,
@@ -99,15 +101,16 @@ export class Db3Worker implements IWorkerSerializedSourceWorker {
   }
 
   private async _downloadToBytes(
-    url: string,
+    rawUrl: string,
     knownTotal: number,
     report: (update: { phase: "downloading"; loadedBytes: number; totalBytes: number; transferredBytes: number }) => void,
     handle?: RemoteRangeFile,
   ): Promise<Uint8Array> {
-    let resp = await fetch(url);
+    let resp = await fetch(resolveWorkerHttpUrl(rawUrl));
     if ((resp.status === 401 || resp.status === 403) && handle) {
-      // Expired presigned URL: ask the host for a fresh one once, then retry.
-      const fresh = await handle.remote.renewUrl(url);
+      // Expired presigned URL: pass the un-resolved host URL so UrlRenewal matches source.getUrl().
+      await resp.body?.cancel().catch(() => undefined);
+      const fresh = await handle.remote.renewUrl(rawUrl);
       if (fresh) resp = await fetch(resolveWorkerHttpUrl(fresh));
     }
     if (!resp.ok) {
@@ -136,20 +139,24 @@ export class Db3Worker implements IWorkerSerializedSourceWorker {
     const reader = resp.body.getReader();
     const chunks: Uint8Array[] = [];
     let received = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        chunks.push(value);
-        received += value.byteLength;
-        this._downloadedBytes = received;
-        report({
-          phase: "downloading",
-          loadedBytes: received,
-          totalBytes: this._totalBytes,
-          transferredBytes: received,
-        });
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          received += value.byteLength;
+          this._downloadedBytes = received;
+          report({
+            phase: "downloading",
+            loadedBytes: received,
+            totalBytes: this._totalBytes,
+            transferredBytes: received,
+          });
+        }
       }
+    } finally {
+      reader.releaseLock();
     }
 
     if (this._totalBytes <= 0) {
@@ -168,8 +175,9 @@ export class Db3Worker implements IWorkerSerializedSourceWorker {
     if (!this._source) throw new Error("Not initialized");
 
     const iterator = this._source.messageIterator(args);
+    const transportConfig = resolveCursorTransportConfig(this._transportConfig, args.endTime != undefined);
     return Promise.resolve(Comlink.proxy(new MessageCursor(iterator, {
-      ...this._transportConfig,
+      ...transportConfig,
       latestOnlyTopics: args.latestOnlyTopics,
     })));
   }
