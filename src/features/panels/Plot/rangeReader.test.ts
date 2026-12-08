@@ -186,6 +186,40 @@ describe('readPlotRangeIncremental with a focus', () => {
     expect(messages[messages.length - 1].receiveTime.sec).toBe(totalChunks - 1);
   });
 
+  it('coalesces adjacent boundaries when maxContiguousPieces is set and respects concurrency: 1', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const pieces: Array<{ start: number; end: number }> = [];
+    const player = {
+      getReadBoundaries: vi.fn(async () => Array.from({ length: 64 }, (_, i) => ({ sec: i, nsec: 0 }))),
+      streamMessagesInTimeRange: async function* ({ start, end }: { start: { sec: number }; end: { sec: number; nsec: number } }) {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        pieces.push({ start: start.sec, end: end.sec });
+        await new Promise((r) => setTimeout(r, 1));
+        inFlight--;
+        yield [event(start.sec)];
+      },
+      getMessagesInTimeRange: vi.fn(),
+    } as unknown as Player;
+
+    await readPlotRangeIncremental({
+      player,
+      start: { sec: 0, nsec: 0 },
+      end: { sec: 64, nsec: 0 },
+      topics: ['/value'],
+      focus: { sec: 0, nsec: 0 },
+      maxContiguousPieces: 16,
+      concurrency: 1,
+    });
+
+    expect(maxInFlight).toBe(1);
+    expect(pieces).toHaveLength(16);
+    pieces.sort((a, b) => a.start - b.start);
+    expect(pieces[0].start).toBe(0);
+    expect(pieces[pieces.length - 1].end).toBe(64);
+  });
+
   it('reads in time order without a focus or without boundaries', async () => {
     const { player, reads } = playerWithPieces(4);
     await readPlotRangeIncremental({ player, start: { sec: 0, nsec: 0 }, end: { sec: 3, nsec: 0 }, topics: ['/value'] });

@@ -23,14 +23,23 @@ const MIN_PLAYING_DATASET_FLUSH_MS = 400;
 /**
  * Remote recordings longer than this duration (seconds) sample evenly-spaced single chunks
  * across `[startTime, endTime]` instead of downloading 100% of interleaved multi-camera chunks.
- * Shorter recordings (`<= 60s`) read 100% of chunks at full fidelity.
+ * Shorter recordings (`<= 60s`) coalesce adjacent chunks into coarse contiguous reads so full
+ * fidelity is preserved with very few HTTP Range requests.
  */
 const REMOTE_SAMPLE_DURATION_THRESHOLD_SEC = 60;
 /**
  * Maximum number of evenly-spaced single chunks sampled across `[startTime, endTime]`
  * for long remote range-backed recordings (`spreadFocus` with duration > 60 s).
+ * Kept low so remote plots never trigger frequent Range request storms.
  */
-const MAX_REMOTE_SAMPLE_PIECES = 40;
+const MAX_REMOTE_SAMPLE_PIECES = 16;
+/**
+ * Maximum number of coarse contiguous pieces for short (`<= 60 s`) remote recordings.
+ * Groups adjacent chunks into larger sequential reads (~2+ chunks per piece) so RangeSource
+ * coalesces transfers instead of issuing fragmented per-chunk Range request storms while
+ * still covering the full timeline cleanly within the first 25% of bytes.
+ */
+const MAX_REMOTE_CONTIGUOUS_PIECES = 24;
 
 const EMPTY_DATASET: PlotDataset = {
   xLabel: 'time',
@@ -195,12 +204,14 @@ export function usePlotPanelData({
       signal: controller.signal,
       onProgress,
       maxMessages,
-      // Remote range-backed recordings stream the full timeline coarse-to-fine around the playhead,
-      // sampling evenly-spaced chunks when the recording is longer than 60 s.
+      // Remote range-backed recordings load calmly in a single lane with coarse coalesced
+      // pieces (<= 60s) or 16 evenly-spaced sampled chunks (> 60s) to avoid Range request storms.
       focus: spreadFocus
         ? (player.getCurrentTime?.() ?? useMessagePipelineStore.getState().playerState.activeData?.currentTime ?? startTime)
         : undefined,
       maxPieces: spreadFocus && durationSec > REMOTE_SAMPLE_DURATION_THRESHOLD_SEC ? MAX_REMOTE_SAMPLE_PIECES : undefined,
+      maxContiguousPieces: spreadFocus ? MAX_REMOTE_CONTIGUOUS_PIECES : undefined,
+      concurrency: spreadFocus ? 1 : undefined,
       onBatch: ({ messages }) => {
         accumulator.append(messages);
         scheduleDatasetFlush();

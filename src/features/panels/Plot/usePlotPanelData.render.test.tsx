@@ -145,9 +145,11 @@ describe('usePlotPanelData after a failed read (m-3)', () => {
     expect(result?.error).toBeNull();
   });
 
-  it('reads every chunk for <=60s remote recordings and samples <=40 chunks for >60s remote recordings', async () => {
+  it('coalesces <=60s remote recordings into <=24 contiguous reads and samples 16 chunks for >60s remote recordings', async () => {
     const shortEnd = { sec: 12, nsec: 0 };
-    const shortStream = vi.fn(async function* () {
+    const shortCalls: Array<{ start: number; end: number }> = [];
+    const shortStream = vi.fn(async function* ({ start: s, end: e }: { start: { sec: number; nsec: number }; end: { sec: number; nsec: number } }) {
+      shortCalls.push({ start: s.sec + s.nsec / 1e9, end: e.sec + e.nsec / 1e9 });
       yield [];
     });
     const shortPlayer = {
@@ -171,7 +173,11 @@ describe('usePlotPanelData after a failed read (m-3)', () => {
 
     await act(async () => root.render(<ShortRemoteProbe />));
     await settle();
-    expect(shortStream).toHaveBeenCalledTimes(60);
+    // 60 chunks coalesced into <= 24 contiguous pieces covering the full 12s range without gaps.
+    expect(shortStream.mock.calls.length).toBeLessThanOrEqual(24);
+    shortCalls.sort((a, b) => a.start - b.start);
+    expect(shortCalls[0].start).toBe(0);
+    expect(shortCalls[shortCalls.length - 1].end).toBe(12);
 
     const longEnd = { sec: 150, nsec: 0 };
     const longStream = vi.fn(async function* () {
@@ -198,7 +204,7 @@ describe('usePlotPanelData after a failed read (m-3)', () => {
 
     await act(async () => root.render(<LongRemoteProbe />));
     await settle();
-    expect(longStream).toHaveBeenCalledTimes(40);
+    expect(longStream).toHaveBeenCalledTimes(16);
   });
 
   it('ignores non-DOMException AbortError rejections when a range read is aborted', async () => {
