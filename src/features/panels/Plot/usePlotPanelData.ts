@@ -19,6 +19,13 @@ import type { PlotDatasetWarning } from './plotWarnings';
 const MIN_DATASET_FLUSH_MS = 150;
 /** Coarser chart rebuild interval while playing so Plot updates never jank multi-camera video. */
 const MIN_PLAYING_DATASET_FLUSH_MS = 400;
+/**
+ * Maximum number of evenly-spaced single chunks sampled across `[startTime, endTime]`
+ * for remote range-backed recordings (`spreadFocus`). Short recordings (<= 40 chunks)
+ * read 100% of their chunks; long interleaved multi-camera recordings stay bandwidth-bounded
+ * while still displaying the full recording timeline.
+ */
+const MAX_REMOTE_SAMPLE_PIECES = 40;
 
 const EMPTY_DATASET: PlotDataset = {
   xLabel: 'time',
@@ -181,10 +188,12 @@ export function usePlotPanelData({
       signal: controller.signal,
       onProgress,
       maxMessages,
-      // Remote range-backed recordings stream the full timeline coarse-to-fine around the playhead.
+      // Remote range-backed recordings stream the full timeline coarse-to-fine around the playhead,
+      // sampling evenly-spaced chunks when the recording has many interleaved chunks.
       focus: spreadFocus
         ? (player.getCurrentTime?.() ?? useMessagePipelineStore.getState().playerState.activeData?.currentTime ?? startTime)
         : undefined,
+      maxPieces: spreadFocus ? MAX_REMOTE_SAMPLE_PIECES : undefined,
       onBatch: ({ messages }) => {
         accumulator.append(messages);
         scheduleDatasetFlush();

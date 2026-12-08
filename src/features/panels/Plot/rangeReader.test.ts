@@ -153,6 +153,39 @@ describe('readPlotRangeIncremental with a focus', () => {
     expect(new Set(reads).size).toBe(32);
   });
 
+  it('samples evenly-spaced single chunks across the full range when boundaries exceed maxPieces', async () => {
+    const pieces: Array<{ start: number; end: number }> = [];
+    const totalChunks = 160;
+    const player = {
+      getReadBoundaries: vi.fn(async () => Array.from({ length: totalChunks }, (_, i) => ({ sec: i, nsec: 0 }))),
+      streamMessagesInTimeRange: async function* ({ start, end }: { start: { sec: number }; end: { sec: number; nsec: number } }) {
+        pieces.push({ start: start.sec, end: end.sec });
+        yield [event(start.sec)];
+      },
+      getMessagesInTimeRange: vi.fn(),
+    } as unknown as Player;
+
+    const messages = await readPlotRangeIncremental({
+      player,
+      start: { sec: 0, nsec: 0 },
+      end: { sec: totalChunks, nsec: 0 },
+      topics: ['/value'],
+      focus: { sec: 0, nsec: 0 },
+      maxPieces: 40,
+    });
+
+    expect(pieces).toHaveLength(40);
+    const starts = pieces.map((p) => p.start).sort((a, b) => a - b);
+    expect(starts[0]).toBe(0);
+    expect(starts[starts.length - 1]).toBe(totalChunks - 1);
+    // Each sampled piece spans only its single chunk (does not download skipped chunks between samples).
+    for (const p of pieces) {
+      expect(p.end - p.start).toBeLessThanOrEqual(1);
+    }
+    expect(messages[0].receiveTime.sec).toBe(0);
+    expect(messages[messages.length - 1].receiveTime.sec).toBe(totalChunks - 1);
+  });
+
   it('reads in time order without a focus or without boundaries', async () => {
     const { player, reads } = playerWithPieces(4);
     await readPlotRangeIncremental({ player, start: { sec: 0, nsec: 0 }, end: { sec: 3, nsec: 0 }, topics: ['/value'] });

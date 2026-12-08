@@ -81,7 +81,8 @@ export function decimateAlignedData(
     return [[], ...Array.from({ length: seriesCount }, () => [])] as uPlot.AlignedData;
   }
 
-  const buckets = Math.max(1, Math.floor(pixelWidth));
+  const safeWidth = Number.isFinite(pixelWidth) ? pixelWidth : 1;
+  const buckets = Math.max(1, Math.floor(safeWidth));
   if (sliceLen <= buckets * 4) {
     if (from === 0 && to === x.length) return data;
     const slicedX = new Array<number>(sliceLen);
