@@ -64,11 +64,11 @@ const PLAYBACK_MENUBAR_TRIGGER_CLASS =
   'h-7 w-fit min-w-0 shrink-0 justify-center gap-1 rounded-sm border border-transparent px-1.5 text-[11px] font-medium tabular-nums text-muted-foreground shadow-none hover:text-foreground focus-visible:outline-hidden focus-visible:ring-0 focus-visible:ring-offset-0 data-highlighted:border-transparent';
 
 const TRANSPORT_ICON_BTN_CLASS =
-  'h-9 w-9 shrink-0 rounded-full transition-all hover:bg-accent active:scale-95 text-foreground';
+  'h-7 w-7 shrink-0 rounded-md transition-colors text-muted-foreground hover:bg-accent hover:text-foreground active:scale-95';
 
-/** Primary play/pause control: larger filled button vs ghost step buttons. */
+/** Primary play/pause control: compact filled button matching @ioai/lerobot-studio. */
 const PLAYBACK_PRIMARY_TRANSPORT_CLASS =
-  'h-10 w-10 shrink-0 rounded-full shadow-md transition-all hover:bg-primary/90 active:scale-[0.97] focus-visible:ring-offset-background [&_svg]:size-[22px]! [&_svg]:shrink-0';
+  'h-8 w-8 shrink-0 rounded-full shadow-xs transition-all hover:bg-primary/90 active:scale-95 focus-visible:ring-offset-background [&_svg]:size-3.5! [&_svg]:shrink-0';
 
 type PlaybackTimeDisplayMode = 'relative' | 'absolute';
 
@@ -455,13 +455,13 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ player, extensionConte
   );
 
   return (
-    <div className="@container/playback border-t border-border/70 bg-card px-3 py-1.5 shrink-0" data-testid="playback-bar">
-      <div className="flex flex-col gap-1">
+    <div className="@container/playback border-t border-border bg-background/95 px-3 py-1.5 shrink-0 select-none" data-testid="playback-bar">
+      <div className="flex flex-col gap-1.5">
         <PlaybackOverlayHost overlays={playbackOverlays} context={extensionContext} />
         <div
           ref={trackRef}
           data-testid="playback-track"
-          className="relative h-2 rounded-full bg-muted/65 cursor-pointer touch-none select-none transition-colors hover:bg-muted/75"
+          className="relative h-1.5 rounded-full bg-muted cursor-pointer touch-none select-none transition-colors hover:bg-muted/80"
           onPointerDown={handleTrackPointerDown}
           onPointerMove={handleTrackPointerMove}
           onPointerUp={handleTrackPointerUp}
@@ -491,7 +491,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ player, extensionConte
           <div
             ref={thumbRef}
             data-testid="playback-thumb"
-            className="ros-playback-center-xy pointer-events-none absolute top-1/2 z-3 h-3 w-3 rounded-full border border-primary bg-background"
+            className="ros-playback-center-xy pointer-events-none absolute top-1/2 z-3 h-2.5 w-2.5 rounded-full border border-primary bg-background shadow-xs"
             style={{ left: '0%' }}
           />
           <div
@@ -556,7 +556,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ player, extensionConte
               title={formatMessage({ id: 'playback.stepBack.title' })}
               onClick={(e) => handleStep(-1, e)}
             >
-              <SkipBack size={18} strokeWidth={2} />
+              <SkipBack size={15} strokeWidth={2} />
             </Button>
             <Button
               type="button"
@@ -569,7 +569,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ player, extensionConte
               title={isPlaying ? formatMessage({ id: 'playback.pause' }) : formatMessage({ id: 'playback.play' })}
               onClick={handleTogglePlay}
             >
-              {isPlaying ? <Pause strokeWidth={2} aria-hidden /> : <Play strokeWidth={2} className="ml-0.5" aria-hidden />}
+              {isPlaying ? <Pause strokeWidth={2} aria-hidden /> : <Play strokeWidth={2} className="ml-0.5 fill-current" aria-hidden />}
             </Button>
             <Button
               type="button"
@@ -580,7 +580,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ player, extensionConte
               title={formatMessage({ id: 'playback.stepForward.title' })}
               onClick={(e) => handleStep(1, e)}
             >
-              <SkipForward size={18} strokeWidth={2} />
+              <SkipForward size={15} strokeWidth={2} />
             </Button>
           </div>
 

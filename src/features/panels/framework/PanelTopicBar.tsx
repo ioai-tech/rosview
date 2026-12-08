@@ -18,7 +18,7 @@ export interface PanelTopicBarProps {
 export const PanelTopicBar: React.FC<PanelTopicBarProps> = ({ className, children }) => (
   <div
     data-testid="panel-topic-bar"
-    className={cn('flex shrink-0 items-center gap-2 border-b border-border bg-muted px-2', className)}
+    className={cn('flex shrink-0 items-center gap-2 border-b border-border bg-muted/20 px-2', className)}
   >
     {children}
   </div>

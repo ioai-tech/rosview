@@ -1,0 +1,30 @@
+#rosview-root .plot-uplot .uplot {
+  font-family: inherit;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background: transparent;
+}
+
+#rosview-root .plot-uplot .u-over,
+#rosview-root .plot-uplot .u-under {
+  border-radius: 0;
+}
+
+#rosview-root .plot-uplot .u-select {
+  background: color-mix(in oklch, var(--primary) 10%, transparent);
+  border: 1px solid color-mix(in oklch, var(--primary) 30%, transparent);
+}
+
+#rosview-root .plot-uplot .u-hz .u-cursor-x,
+#rosview-root .plot-uplot .u-vt .u-cursor-y {
+  border-right: 1px dashed color-mix(in oklch, var(--muted-foreground) 45%, transparent);
+}
+
+#rosview-root .plot-uplot .u-hz .u-cursor-y,
+#rosview-root .plot-uplot .u-vt .u-cursor-x {
+  border-bottom: 1px dashed color-mix(in oklch, var(--muted-foreground) 45%, transparent);
+}
+
+#rosview-root .plot-uplot .uplot canvas {
+  display: block;
+}

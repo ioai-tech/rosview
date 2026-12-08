@@ -7,6 +7,7 @@ import type { RosViewExtension } from '@/core/extensions/types';
 import type { FileListItem } from '@/shared/utils/datasetSources';
 import type { RosViewerChrome, RosViewerMode } from './embedChrome';
 import type { RosViewMessageOverrides } from '@/shared/intl/loadRosViewMessages';
+import type { RosViewThemeTokens } from './themeTokens';
 
 export interface RosViewerProps {
   url?: string;
@@ -21,6 +22,12 @@ export interface RosViewerProps {
    */
   mergeSources?: boolean;
   theme?: 'light' | 'dark' | 'system';
+  /**
+   * Optional host brand tokens applied on `#rosview-root` (`primary`, `primaryForeground`,
+   * `radius`, `fontFamily`, and optional `dark` overrides). Surfaces and neutral chrome keep
+   * ROSView's own light/dark palette.
+   */
+  themeTokens?: RosViewThemeTokens;
   language?: 'en' | 'zh' | 'ja';
   /**
    * Replaces viewer copy by message id (ICU message strings, so plurals work), applied on top of

@@ -3,6 +3,7 @@ import { RotateCcw } from 'lucide-react';
 import { useIntl } from 'react-intl';
 import { useShallow } from 'zustand/react/shallow';
 import 'uplot/dist/uPlot.min.css';
+import './uplot-theme.css';
 import type { MessagePipelineState } from '@/core/pipeline/store';
 import { useMessagePipeline } from '@/core/pipeline/useMessagePipeline';
 import type { Player } from '@/core/types/player';
@@ -25,13 +26,14 @@ import {
   clearPlotLegendEntries,
   setPlotLegendEntries,
 } from './plotPanelRuntimeStore';
-import { PlotChartLegend } from './PlotChartLegend';
+import { PlotHeaderSettingsPopover } from './PlotHeaderSettingsPopover';
 import { PlotJointFieldControl } from './PlotJointFieldControl';
+import { PlotSeriesFilterDropdown } from './PlotSeriesFilterDropdown';
 import { displaySeriesLabels } from './plotSeriesDisplay';
 import { annotatePlotUnits } from './plotUnits';
 import { formatPlotDatasetWarning } from './plotWarnings';
 import { hasManualPlotViewport, usePlotChart, type PlotViewportState } from './usePlotChart';
-import { REMOTE_PLOT_WINDOW_SEC, usePlotPanelData } from './usePlotPanelData';
+import { usePlotPanelData } from './usePlotPanelData';
 import { usePlotTopicDetection } from './usePlotTopicDetection';
 import { timeToSec } from '@/core/analysis/timeSeries';
 import { readErrorText } from '@/features/panels/common/readErrorText';
@@ -48,12 +50,12 @@ interface PlotPanelProps {
 
 /** The topic picker's floor: below it the topic is unreadable. */
 const TOPIC_PICKER_MIN_WIDTH_PX = 120;
-/** Room kept for a short status ("Loading…") beside the field tabs; longer status text ellipsizes. */
-const TOOLBAR_STATUS_RESERVE_PX = 48;
-/** The toolbar's `gap-2`. */
-const TOOLBAR_GAP_PX = 8;
-/** Toolbar width the field tabs leave to the topic picker and the status. */
-const TOOLBAR_FIELD_TABS_RESERVE_PX = TOPIC_PICKER_MIN_WIDTH_PX + 2 * TOOLBAR_GAP_PX + TOOLBAR_STATUS_RESERVE_PX;
+/** Space kept for the series filter + settings button + short status beside JointState field tabs. */
+const TOOLBAR_CONTROLS_RESERVE_PX = 160;
+/** The toolbar's `gap-1.5`. */
+const TOOLBAR_GAP_PX = 6;
+/** Toolbar width the field tabs leave to the topic picker, header controls, and status. */
+const TOOLBAR_FIELD_TABS_RESERVE_PX = TOPIC_PICKER_MIN_WIDTH_PX + 3 * TOOLBAR_GAP_PX + TOOLBAR_CONTROLS_RESERVE_PX;
 
 export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, setConfig }) => {
   const { formatMessage } = useIntl();
@@ -62,6 +64,7 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
   const autoTopicAppliedRef = useRef(false);
   const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
   const [viewportState, setViewportState] = useState<PlotViewportState>({ x: false, y: false });
+  const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
 
   const { startTime, endTime, randomAccessByTopic, topics, remoteRangeBacked } = useMessagePipeline(
     useShallow((state: MessagePipelineState) => ({
@@ -97,20 +100,7 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
     endTime,
   });
 
-  const localLargeRecording = useMemo(() => {
-    if (remoteRangeBacked === true || !startTime || !endTime || activeTopics.length === 0) {
-      return false;
-    }
-    const durationSec = timeToSec(endTime) - timeToSec(startTime);
-    if (durationSec <= 120) return false;
-    let activeMessages = 0;
-    for (const name of activeTopics) {
-      activeMessages += topicByName.get(name)?.messageCount ?? 0;
-    }
-    return activeMessages > 100_000;
-  }, [activeTopics, endTime, remoteRangeBacked, startTime, topicByName]);
-
-  const { dataset: rawDataset, loading, progress, error, errorKind, window: dataWindow } = usePlotPanelData({
+  const { dataset: rawDataset, loading, progress, error, errorKind } = usePlotPanelData({
     player,
     config,
     activeTopics,
@@ -118,22 +108,21 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
     startTime,
     endTime,
     randomAccessByTopic,
-    windowed: remoteRangeBacked === true || localLargeRecording,
+    spreadFocus: remoteRangeBacked === true,
   });
 
+  // Always cover the full recording duration `[startTime, endTime]`.
   const xRange = useMemo(() => {
     if (!startTime || !endTime || config.xAxisMode !== 'timestamp') return undefined;
-    // Remote recordings load a window around the playhead; the axis follows it.
-    if (dataWindow) return { min: timeToSec(dataWindow.start), max: timeToSec(dataWindow.end) };
     return { min: timeToSec(startTime), max: timeToSec(endTime) };
-  }, [config.xAxisMode, dataWindow, endTime, startTime]);
+  }, [config.xAxisMode, endTime, startTime]);
 
   const dataset = useMemo(
     () => annotatePlotUnits(rawDataset, config.series, topicByName),
     [rawDataset, config.series, topicByName],
   );
 
-  // How evenly the points cover the x range: the widest stretch without a point, as a fraction of
+  // How evenly the points cover the full x range: the widest stretch without a point, as a fraction of
   // the range (1: nothing plotted). Shown as `data-x-gap` for the streaming tests.
   const xGap = useMemo(() => {
     const xs = dataset.data[0] as ArrayLike<number> | undefined;
@@ -170,6 +159,7 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
     config,
     dataset,
     hiddenSeries,
+    highlightedKey,
     xRange,
     logStart: startTime,
     loading,
@@ -241,12 +231,7 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
         : formatMessage({ id: 'panels.plot.status.loading' })
       : error
         ? readErrorText(formatMessage, error, errorKind)
-        : hasSeries && dataset.sampleRatio < 1
-          ? formatMessage(
-              { id: 'panels.plot.status.sampling' },
-              { percent: Math.round(dataset.sampleRatio * 100) },
-            )
-          : null;
+        : null;
 
   const handleChartClick = (event: React.MouseEvent<HTMLDivElement>) => {
     if (event.detail > 1) return;
@@ -258,9 +243,7 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
     }
     const chart = uplotRef.current;
     if (!chart || config.xAxisMode !== 'timestamp') return;
-    // posToVal expects a position relative to the plotting area (the `over`
-    // element), which is what hover/cursor uses. Using `root` here would add the
-    // left Y-axis width as a fixed offset, shifting the seek target to the right.
+    // posToVal expects a position relative to the plotting area (`over`).
     const rect = chart.over.getBoundingClientRect();
     const x = chart.posToVal(event.clientX - rect.left, 'x');
     if (Number.isFinite(x)) {
@@ -274,29 +257,39 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
   const showResetZoom = hasManualPlotViewport(viewportState);
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background" data-testid="plot-panel">
-      {/* One line at any width: the tabs fold into a menu and the status text ellipsizes. */}
+    <div className="flex h-full min-h-0 flex-col bg-background text-foreground" data-testid="plot-panel">
+      {/* Compact header matching @ioai/lerobot-studio: Topic selector followed immediately by Series filter & Settings. */}
       <div
         ref={toolbarRef}
-        className="@container/plottoolbar flex shrink-0 items-center gap-2 overflow-hidden border-b border-border bg-muted px-2 py-1"
+        className="@container/plottoolbar flex shrink-0 items-center gap-1.5 overflow-hidden border-b border-border bg-muted/20 px-2.5 py-1"
         data-testid="plot-toolbar"
       >
-        {/*
-          The topic stays readable in a narrow panel: the window hint truncates first, then hides.
-          Its 7.5rem floor gives way only to the folded field menu, in a toolbar too narrow for both
-          (6rem covers the gap and the widest menu label), so clipping never hides that menu.
-        */}
         <div
-          className={`${showJointStateFields ? 'min-w-[max(1.5rem,min(7.5rem,100%_-_6rem))]' : 'min-w-[7.5rem]'} flex-1 max-w-xs`}
+          className={`${showJointStateFields ? 'min-w-[max(1.5rem,min(7.5rem,100%_-_12rem))]' : 'min-w-[6rem]'} flex-1 max-w-[220px]`}
         >
           <TopicQuickPicker
             value={primary?.topic ?? ''}
             onChange={updatePrimaryTopic}
             topics={plottableTopics}
             placeholder={formatMessage({ id: 'panels.plot.toolbar.selectTopic' })}
-            triggerClassName="h-[24px] text-[11px] px-2"
+            triggerClassName="h-6 text-xs px-2 hover:bg-muted/60"
           />
         </div>
+        <PlotSeriesFilterDropdown
+          panelId={panelId}
+          config={config}
+          setConfig={setConfig}
+          onHighlightKey={setHighlightedKey}
+        />
+        <PlotHeaderSettingsPopover
+          panelId={panelId}
+          player={player}
+          config={config}
+          setConfig={setConfig}
+          startTime={startTime}
+          endTime={endTime}
+          randomAccessByTopic={randomAccessByTopic}
+        />
         {showJointStateFields && (
           <PlotJointFieldControl
             fields={config.jointStateFields}
@@ -306,26 +299,37 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
             reservedWidth={TOOLBAR_FIELD_TABS_RESERVE_PX}
           />
         )}
-        {dataWindow && (
-          <span
-            className="ml-auto min-w-0 shrink-[100] truncate whitespace-nowrap text-[10px] text-muted-foreground @max-[360px]/plottoolbar:hidden"
-            data-testid="plot-window-hint"
-            title={formatMessage({ id: 'panels.plot.status.windowed' }, { seconds: REMOTE_PLOT_WINDOW_SEC })}
-          >
-            {formatMessage({ id: 'panels.plot.status.windowed' }, { seconds: REMOTE_PLOT_WINDOW_SEC })}
-          </span>
-        )}
-        {status && (
-          <span
-            className={`${dataWindow ? '@max-[360px]/plottoolbar:ml-auto ' : 'ml-auto '}min-w-0 truncate whitespace-nowrap text-[10px] text-muted-foreground`}
-            data-testid="plot-status"
-            title={status}
-          >
-            {status}
-          </span>
-        )}
+        <div className="ml-auto flex min-w-0 items-center gap-1.5">
+          {status && (
+            <span
+              className="min-w-0 truncate whitespace-nowrap text-[10px] text-muted-foreground"
+              data-testid="plot-status"
+              title={status}
+            >
+              {status}
+            </span>
+          )}
+          {showResetZoom && (
+            <button
+              type="button"
+              data-testid="plot-reset-zoom"
+              className="inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] text-foreground hover:bg-muted/60"
+              onClick={(event) => {
+                event.stopPropagation();
+                resetViewport();
+              }}
+              title={formatMessage({ id: 'panels.plot.toolbar.resetZoom' })}
+              aria-label={formatMessage({ id: 'panels.plot.toolbar.resetZoomAria' })}
+            >
+              <RotateCcw className="h-3 w-3" aria-hidden />
+              <span className="hidden @min-[420px]/plottoolbar:inline">
+                {formatMessage({ id: 'panels.plot.toolbar.resetZoom' })}
+              </span>
+            </button>
+          )}
+        </div>
       </div>
-      <div className="relative min-h-0 flex-1 flex flex-col">
+      <div className="relative flex min-h-0 flex-1 flex-col">
         {/* Slim progress bar that runs across the top while the range read streams in. */}
         {loading && (
           <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 bg-transparent">
@@ -345,28 +349,12 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
           data-point-count={dataset.pointCount}
           data-x-gap={xGap.toFixed(3)}
           data-loading={loading}
-          className="min-h-0 flex-1 w-full overflow-hidden"
+          className="plot-uplot min-h-0 w-full flex-1 overflow-hidden"
           onPointerDown={(event) => {
             pointerDownRef.current = { x: event.clientX, y: event.clientY };
           }}
           onClick={handleChartClick}
         />
-        <PlotChartLegend panelId={panelId} config={config} setConfig={setConfig} />
-        {showResetZoom && (
-          <button
-            type="button"
-            className="absolute right-2 top-2 z-20 inline-flex h-7 items-center gap-1 rounded border border-border bg-card/95 px-2 text-[11px] text-foreground shadow-xs hover:bg-accent"
-            onClick={(event) => {
-              event.stopPropagation();
-              resetViewport();
-            }}
-            title={formatMessage({ id: 'panels.plot.toolbar.resetZoom' })}
-            aria-label={formatMessage({ id: 'panels.plot.toolbar.resetZoomAria' })}
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            {formatMessage({ id: 'panels.plot.toolbar.resetZoom' })}
-          </button>
-        )}
         {!hasSeries && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-4 text-center text-xs text-muted-foreground">
             {formatMessage({ id: 'panels.plot.empty.selectTopic' })}

@@ -18,7 +18,7 @@ const addPanelMenuContentClassName = 'max-h-[min(24rem,70vh)] overflow-y-auto';
 
 const tabIconButtonClassName = cn(
   buttonVariants({ variant: 'ghost', size: 'icon' }),
-  'ros-dockview-tab-action h-8 w-8 shrink-0 font-normal focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-2 ring-offset-background [&_svg]:size-3.5',
+  'ros-dockview-tab-action h-6 w-6 shrink-0 rounded-md font-normal opacity-70 hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-2 ring-offset-background [&_svg]:size-3.5',
 );
 
 export interface PanelTabActionsProps {
@@ -146,7 +146,7 @@ export const PanelTabActions: React.FC<PanelTabActionsProps> = ({
         type="button"
         variant="ghost"
         size="icon"
-        className={tabIconButtonClassName}
+        className={cn(tabIconButtonClassName, 'hover:bg-destructive/10! hover:text-destructive!')}
         title={formatMessage({ id: 'layout.panelTab.closePanelTitle' })}
         aria-label={formatMessage({ id: 'layout.panelTab.closePanelAria' })}
         data-testid="panel-tab-close-button"

@@ -3,9 +3,11 @@ import uPlot from 'uplot';
 import { timeToSec } from '@/core/analysis/timeSeries';
 import type { Player } from '@/core/types/player';
 import type { Time } from '@/core/types/ros';
+import { useRosViewTheme } from '@/features/viewer/RosViewProvider';
 import { scheduleFrame } from '@/shared/utils/rafScheduler';
 import type { PlotDataset, PlotRuntimeSeries } from './datasets';
 import type { PlotConfig } from './defaults';
+import { decimateAlignedData } from './plotDecimate';
 import { displaySeriesLabels, type PlotTooltipSeries } from './plotSeriesDisplay';
 import {
   buildPlotSeriesOption,
@@ -18,6 +20,9 @@ import {
   type PlotScaleRange,
 } from './plotChart';
 
+/** Opacity of non-hovered series when a curve is emphasized in the header filter. */
+const FADED_SERIES_ALPHA = 0.15;
+
 export interface UsePlotChartArgs {
   containerRef: RefObject<HTMLDivElement | null>;
   player: Player;
@@ -25,6 +30,8 @@ export interface UsePlotChartArgs {
   config: PlotConfig;
   dataset: PlotDataset;
   hiddenSeries: Set<number>;
+  /** Runtime series key hovered in the header filter dropdown (null for none). */
+  highlightedKey?: string | null;
   xRange?: { min: number; max: number };
   logStart?: Time;
   /**
@@ -99,8 +106,6 @@ export function diffSeriesTopology(
       if (prev[i].meta !== next[i].meta) changed.push(i);
     }
     if (keysMatch) {
-      // Same series identities & order: either nothing changed, or only
-      // visual metadata changed (apply in place, no remount).
       return changed.length === 0 ? { kind: 'identical' } : { kind: 'styleUpdate', changed };
     }
   }
@@ -224,12 +229,14 @@ export function usePlotChart({
   config,
   dataset,
   hiddenSeries,
+  highlightedKey = null,
   xRange,
   logStart,
   loading,
   onViewportStateChange,
   seriesFieldLabels,
 }: UsePlotChartArgs): UsePlotChartResult {
+  const { resolvedTheme } = useRosViewTheme();
   const uplotRef = useRef<uPlot | null>(null);
   const currentTimeSecRef = useRef<number | undefined>(
     (() => {
@@ -241,14 +248,19 @@ export function usePlotChart({
   const followingViewWidthRef = useRef(config.followingViewWidthSec);
   const xAxisModeRef = useRef(config.xAxisMode);
   const seriesSignaturesRef = useRef<SeriesSignature[]>([]);
+  const seriesRuntimeRef = useRef<PlotRuntimeSeries[]>(dataset.series);
+  const fullDataRef = useRef<uPlot.AlignedData>(dataset.data);
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const interactionCleanupRef = useRef<(() => void) | null>(null);
   const loadingRef = useRef(!!loading);
   const mountedYUnitRef = useRef<string | undefined>(undefined);
+  const mountedThemeRef = useRef<'light' | 'dark'>(resolvedTheme);
   const tooltipSeriesRef = useRef<PlotTooltipSeries[]>([]);
   const manualViewportRef = useRef<PlotViewportState>({ x: false, y: false });
   const xRangeRef = useRef(xRange);
+  const highlightedKeyRef = useRef<string | null>(highlightedKey);
   const onViewportStateChangeRef = useRef(onViewportStateChange);
+
   useEffect(() => {
     loadingRef.current = !!loading;
   }, [loading]);
@@ -258,6 +270,41 @@ export function usePlotChart({
   useEffect(() => {
     onViewportStateChangeRef.current = onViewportStateChange;
   }, [onViewportStateChange]);
+
+  useEffect(() => {
+    fullDataRef.current = dataset.data;
+    seriesRuntimeRef.current = dataset.series;
+  }, [dataset.data, dataset.series]);
+  useEffect(() => {
+    highlightedKeyRef.current = highlightedKey;
+  }, [highlightedKey]);
+
+  const canDecimateViewport = useCallback((): boolean => {
+    return xAxisModeRef.current === 'timestamp' || xAxisModeRef.current === 'index';
+  }, []);
+
+  const buildDisplayedData = useCallback(
+    (data: uPlot.AlignedData, widthPx: number, range?: PlotScaleRange): uPlot.AlignedData => {
+      if (!canDecimateViewport()) return data;
+      const effectiveWidth = Math.max(120, Math.floor(widthPx));
+      return decimateAlignedData(data, effectiveWidth, range?.min, range?.max);
+    },
+    [canDecimateViewport],
+  );
+
+  const applyHighlightToChart = useCallback((chart: uPlot) => {
+    const targetKey = highlightedKeyRef.current;
+    const runtimeSeries = seriesRuntimeRef.current;
+    const hasMatch = Boolean(targetKey && runtimeSeries.some((s) => s.key === targetKey));
+    runtimeSeries.forEach((series, index) => {
+      const target = chart.series[index + 1] as MutablePlotSeries | undefined;
+      if (!target) return;
+      const isHighlighted = !hasMatch || series.key === targetKey;
+      target.alpha = isHighlighted ? 1 : FADED_SERIES_ALPHA;
+      target.width = hasMatch && isHighlighted ? Math.max(series.lineSize + 0.75, 2.25) : series.lineSize;
+      target._paths = null;
+    });
+  }, []);
 
   const notifyViewportState = useCallback(() => {
     onViewportStateChangeRef.current?.({ ...manualViewportRef.current });
@@ -277,17 +324,18 @@ export function usePlotChart({
     if (!chart) return;
 
     resetPlotYScaleLock(chart);
-    chart.setData(chart.data, true);
+    const width = containerRef.current?.offsetWidth || chart.width || 400;
+    const targetRange =
+      config.xAxisMode === 'timestamp' && config.followingViewWidthSec > 0 && currentTimeSecRef.current != null
+        ? { min: currentTimeSecRef.current - config.followingViewWidthSec, max: currentTimeSecRef.current }
+        : xRangeRef.current;
 
-    if (config.xAxisMode === 'timestamp' && config.followingViewWidthSec > 0) {
-      const end = currentTimeSecRef.current;
-      if (end != null && Number.isFinite(end)) {
-        chart.setScale('x', { min: end - config.followingViewWidthSec, max: end });
-      }
-    } else if (xRangeRef.current) {
-      chart.setScale('x', xRangeRef.current);
+    const displayed = buildDisplayedData(fullDataRef.current, width, targetRange);
+    chart.setData(displayed, true);
+    if (targetRange) {
+      chart.setScale('x', targetRange);
     }
-  }, [config.followingViewWidthSec, config.xAxisMode, notifyViewportState]);
+  }, [buildDisplayedData, config.followingViewWidthSec, config.xAxisMode, containerRef, notifyViewportState]);
 
   const attachChartInteractions = useCallback((chart: uPlot) => {
     const over = chart.over;
@@ -310,7 +358,16 @@ export function usePlotChart({
 
     const setManualScale = (axis: 'x' | 'y', scale: PlotScaleRange) => {
       markManualViewport(axis);
-      chart.setScale(axis, scale);
+      if (axis === 'x' && canDecimateViewport()) {
+        const width = containerRef.current?.offsetWidth || chart.width || 400;
+        const decimated = buildDisplayedData(fullDataRef.current, width, scale);
+        chart.batch(() => {
+          chart.setData(decimated, false);
+          chart.setScale('x', scale);
+        });
+      } else {
+        chart.setScale(axis, scale);
+      }
     };
 
     const onWheel = (event: WheelEvent) => {
@@ -363,11 +420,12 @@ export function usePlotChart({
       const deltaY = event.clientY - drag.clientY;
       if (Math.hypot(deltaPx, deltaY) < 2) return;
       drag.moved = true;
+      const dpr = window.devicePixelRatio || 1;
       if (drag.axes.includes('x') && drag.scales.x) {
-        setManualScale('x', panScale(drag.scales.x, deltaPx, chart.bbox.width, xRangeRef.current));
+        setManualScale('x', panScale(drag.scales.x, deltaPx, chart.bbox.width / dpr, xRangeRef.current));
       }
       if (drag.axes.includes('y') && drag.scales.y) {
-        setManualScale('y', panScale(drag.scales.y, -deltaY, chart.bbox.height));
+        setManualScale('y', panScale(drag.scales.y, -deltaY, chart.bbox.height / dpr));
       }
     };
 
@@ -399,7 +457,7 @@ export function usePlotChart({
       over.removeEventListener('dblclick', onDoubleClick);
       over.style.cursor = '';
     };
-  }, [markManualViewport, resetViewport]);
+  }, [buildDisplayedData, canDecimateViewport, containerRef, markManualViewport, resetViewport]);
 
   const destroyChart = useCallback(() => {
     interactionCleanupRef.current?.();
@@ -421,7 +479,8 @@ export function usePlotChart({
 
     destroyChart();
 
-    const colors = readPlotChartColors();
+    const colors = readPlotChartColors(container, resolvedTheme);
+    mountedThemeRef.current = resolvedTheme;
     const options = createPlotUplotOptions(dataset, hiddenSeries, {
       panelId,
       xAxisMode: config.xAxisMode,
@@ -431,11 +490,15 @@ export function usePlotChart({
       colors,
       isLoading: () => loadingRef.current,
       getTooltipSeries: () => tooltipSeriesRef.current,
+      getFullData: () => fullDataRef.current,
     });
     mountedYUnitRef.current = dataset.yUnit;
 
-    const chart = mountPlotChart(container, dataset, options, xRange);
+    const width = container.offsetWidth || 400;
+    const initialData = buildDisplayedData(dataset.data, width, xRange);
+    const chart = mountPlotChart(container, initialData, options, xRange);
     uplotRef.current = chart;
+    applyHighlightToChart(chart);
     interactionCleanupRef.current = attachChartInteractions(chart);
     seriesSignaturesRef.current = seriesSignatures(dataset, hiddenSeries);
     if (
@@ -447,16 +510,43 @@ export function usePlotChart({
     }
 
     const observer = new ResizeObserver(() => {
-      const chart = uplotRef.current;
-      if (!container || !chart) return;
-      chart.setSize({
-        width: container.offsetWidth || 400,
-        height: Math.max(container.offsetHeight || 200, 100),
-      });
+      const active = uplotRef.current;
+      if (!container || !active) return;
+      const nextWidth = container.offsetWidth || 400;
+      const nextHeight = Math.max(container.offsetHeight || 200, 100);
+      if (nextWidth === active.width && nextHeight === active.height) return;
+      active.setSize({ width: nextWidth, height: nextHeight });
+      if (canDecimateViewport()) {
+        const curMin = active.scales.x.min;
+        const curMax = active.scales.x.max;
+        const activeRange =
+          typeof curMin === 'number' && typeof curMax === 'number'
+            ? { min: curMin, max: curMax }
+            : xRangeRef.current;
+        const decimated = buildDisplayedData(fullDataRef.current, nextWidth, activeRange);
+        active.batch(() => {
+          active.setData(decimated, false);
+          if (activeRange) active.setScale('x', activeRange);
+        });
+      }
     });
     observer.observe(container);
     resizeObserverRef.current = observer;
-  }, [attachChartInteractions, config.xAxisMode, containerRef, dataset, destroyChart, hiddenSeries, logStart, panelId, xRange]);
+  }, [
+    applyHighlightToChart,
+    attachChartInteractions,
+    buildDisplayedData,
+    canDecimateViewport,
+    config.xAxisMode,
+    containerRef,
+    dataset,
+    destroyChart,
+    hiddenSeries,
+    logStart,
+    panelId,
+    resolvedTheme,
+    xRange,
+  ]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -465,8 +555,11 @@ export function usePlotChart({
       return;
     }
 
+    fullDataRef.current = dataset.data;
+    seriesRuntimeRef.current = dataset.series;
     const chart = uplotRef.current;
     const xAxisModeChanged = xAxisModeRef.current !== config.xAxisMode;
+    const themeChanged = mountedThemeRef.current !== resolvedTheme;
     followingViewWidthRef.current = config.followingViewWidthSec;
     xAxisModeRef.current = config.xAxisMode;
 
@@ -481,9 +574,22 @@ export function usePlotChart({
       show: !hiddenSeries.has(index),
     }));
 
-    // The axis title is part of the chart DOM; a unit change needs a remount.
-    if (!chart || xAxisModeChanged || mountedYUnitRef.current !== dataset.yUnit) {
+    // Axis title / theme changes require remounting uPlot so canvas & tooltip colors update cleanly.
+    if (!chart || xAxisModeChanged || themeChanged || mountedYUnitRef.current !== dataset.yUnit) {
+      const prevX =
+        chart && themeChanged && manualViewportRef.current.x &&
+        typeof chart.scales.x.min === 'number' && typeof chart.scales.x.max === 'number'
+          ? { min: chart.scales.x.min, max: chart.scales.x.max }
+          : undefined;
       mountChart();
+      if (prevX && uplotRef.current) {
+        const w = container.offsetWidth || 400;
+        const remounted = uplotRef.current;
+        remounted.batch(() => {
+          remounted.setData(buildDisplayedData(fullDataRef.current, w, prevX), false);
+          remounted.setScale('x', prevX);
+        });
+      }
       return;
     }
 
@@ -508,7 +614,6 @@ export function usePlotChart({
     }
 
     if (diff.kind === 'pureAdd') {
-      // Insert tail series without recreating the chart, preserving zoom/pan state.
       diff.added.forEach((sig, offset) => {
         chart.addSeries(buildPlotSeriesOption(
           dataset.series[diff.addedAt + offset],
@@ -517,36 +622,39 @@ export function usePlotChart({
       });
     } else if (diff.kind === 'pureDel') {
       for (let i = 0; i < diff.removedCount; i++) {
-        // Remove from the tail; uPlot series indices are 1-based (0 = x-axis).
         chart.delSeries(diff.removedFrom + 1);
       }
     } else if (diff.kind === 'styleUpdate') {
-      // Pure visual change (line style/size/color): mutate series in place
-      // instead of remounting, preserving zoom/pan state.
       for (const index of diff.changed) {
         applyRuntimeSeriesStyle(chart, index, dataset.series[index]);
       }
     }
 
-    // Sync show flags for stable indices.
     for (let index = 0; index < nextSignatures.length; index++) {
       chart.setSeries(index + 1, { show: nextSignatures[index].show });
     }
 
-    // setData second arg = false avoids a hard scale reset every batch, which is
-    // what made the chart flash while data was streaming in.
-    chart.setData(dataset.data, false);
-    // setData(false) can shrink X to the loaded points only; pin to the full log
-    // range so the axis stays 0…duration while curves grow incrementally.
+    applyHighlightToChart(chart);
+
+    const width = container.offsetWidth || chart.width || 400;
+    const activeRange =
+      manualViewportRef.current.x &&
+      typeof chart.scales.x.min === 'number' &&
+      typeof chart.scales.x.max === 'number'
+        ? { min: chart.scales.x.min, max: chart.scales.x.max }
+        : xRange;
+    const displayed = buildDisplayedData(dataset.data, width, activeRange);
+
+    chart.setData(displayed, false);
     if (
-      loadingRef.current
-      && !manualViewportRef.current.x
+      !manualViewportRef.current.x
       && shouldPinPlotXScaleToLogRange(xRange, followingViewWidthRef.current)
     ) {
       pinPlotXScaleToLogRange(chart, xRange);
+    } else if (activeRange && manualViewportRef.current.x) {
+      chart.setScale('x', activeRange);
     }
-    // Style mutations are read at draw time, so force one rebuild+redraw to
-    // surface the new width/dash/stroke immediately.
+
     if (diff.kind === 'styleUpdate') {
       chart.redraw(true);
     } else if (loadingRef.current) {
@@ -554,6 +662,8 @@ export function usePlotChart({
     }
     seriesSignaturesRef.current = nextSignatures;
   }, [
+    applyHighlightToChart,
+    buildDisplayedData,
     config.followingViewWidthSec,
     config.xAxisMode,
     containerRef,
@@ -561,9 +671,19 @@ export function usePlotChart({
     destroyChart,
     hiddenSeries,
     mountChart,
+    resolvedTheme,
     seriesFieldLabels,
     xRange,
   ]);
+
+  // Hovering a curve in the header filter emphasizes it in place without rebuilding uPlot.
+  useEffect(() => {
+    highlightedKeyRef.current = highlightedKey;
+    const chart = uplotRef.current;
+    if (!chart) return;
+    applyHighlightToChart(chart);
+    chart.redraw(true);
+  }, [applyHighlightToChart, highlightedKey]);
 
   // When loading completes, force one Y-scale recompute so the locked-min/max
   // is replaced with the natural auto-fit range.
@@ -594,9 +714,14 @@ export function usePlotChart({
         ) {
           const end = currentTimeSecRef.current;
           if (end != null && Number.isFinite(end)) {
-            chart.setScale('x', {
+            const nextScale = {
               min: end - followingViewWidthRef.current,
               max: end,
+            };
+            const width = containerRef.current?.offsetWidth || chart.width || 400;
+            chart.batch(() => {
+              chart.setData(buildDisplayedData(fullDataRef.current, width, nextScale), false);
+              chart.setScale('x', nextScale);
             });
           }
         }
@@ -610,21 +735,29 @@ export function usePlotChart({
       cancelPlayheadFrameRef.current?.();
       cancelPlayheadFrameRef.current = null;
     };
-  }, [player]);
+  }, [buildDisplayedData, containerRef, player]);
 
   useEffect(() => {
     const chart = uplotRef.current;
     if (!chart || config.xAxisMode !== 'timestamp') return;
     if (manualViewportRef.current.x) return;
+    const width = containerRef.current?.offsetWidth || chart.width || 400;
     if (config.followingViewWidthSec > 0) {
       const end = currentTimeSecRef.current;
       if (end != null && Number.isFinite(end)) {
-        chart.setScale('x', { min: end - config.followingViewWidthSec, max: end });
+        const nextScale = { min: end - config.followingViewWidthSec, max: end };
+        chart.batch(() => {
+          chart.setData(buildDisplayedData(fullDataRef.current, width, nextScale), false);
+          chart.setScale('x', nextScale);
+        });
       }
     } else if (xRange) {
-      chart.setScale('x', xRange);
+      chart.batch(() => {
+        chart.setData(buildDisplayedData(fullDataRef.current, width, xRange), false);
+        chart.setScale('x', xRange);
+      });
     }
-  }, [config.followingViewWidthSec, config.xAxisMode, xRange]);
+  }, [buildDisplayedData, config.followingViewWidthSec, config.xAxisMode, containerRef, xRange]);
 
   useEffect(() => {
     const chart = uplotRef.current;

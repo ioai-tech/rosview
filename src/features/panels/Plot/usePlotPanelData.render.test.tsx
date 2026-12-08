@@ -104,23 +104,24 @@ describe('usePlotPanelData after a failed read (m-3)', () => {
     expect(getMessagesInTimeRange.mock.calls.length).toBe(calls);
   });
 
-  it('recenters a windowed plot during continuous playback via subscribeCurrentTime', async () => {
+  it('reads the full recording range with spread focus instead of clamping to a ±30s window', async () => {
     const longEnd = { sec: 180, nsec: 0 };
-    let currentTime = { sec: 0, nsec: 0 };
-    const listeners = new Set<(time: { sec: number; nsec: number }) => void>();
-    const getMessagesInTimeRange = vi.fn(async () => []);
+    const currentTime = { sec: 45, nsec: 0 };
+    const getReadBoundaries = vi.fn(async () => [
+      { sec: 0, nsec: 0 },
+      { sec: 60, nsec: 0 },
+      { sec: 120, nsec: 0 },
+    ]);
+    const streamMessagesInTimeRange = vi.fn(async function* () {
+      yield [];
+    });
     const player = {
-      getMessagesInTimeRange,
+      getReadBoundaries,
+      streamMessagesInTimeRange,
       getCurrentTime: () => currentTime,
-      subscribeCurrentTime: (cb: (time: { sec: number; nsec: number }) => void) => {
-        listeners.add(cb);
-        return () => {
-          listeners.delete(cb);
-        };
-      },
     } as unknown as Player;
 
-    function WindowedProbe() {
+    function FullRangeSpreadProbe() {
       result = usePlotPanelData({
         player,
         config,
@@ -128,22 +129,20 @@ describe('usePlotPanelData after a failed read (m-3)', () => {
         hasPlotPaths: true,
         startTime: start,
         endTime: longEnd,
-        windowed: true,
+        spreadFocus: true,
       });
       return null;
     }
 
-    await act(async () => root.render(<WindowedProbe />));
+    await act(async () => root.render(<FullRangeSpreadProbe />));
     await settle();
-    expect(result?.window).toEqual({ start: { sec: 0, nsec: 0 }, end: { sec: 30, nsec: 0 } });
-
-    // Advance playhead near the right edge without touching Zustand activeData.currentTime.
-    currentTime = { sec: 26, nsec: 0 };
-    await act(async () => {
-      for (const cb of listeners) cb(currentTime);
+    expect(getReadBoundaries).toHaveBeenCalledWith({
+      start,
+      end: longEnd,
+      topics,
     });
-    await settle();
-    expect(result?.window).toEqual({ start: { sec: 0, nsec: 0 }, end: { sec: 56, nsec: 0 } });
+    expect(streamMessagesInTimeRange).toHaveBeenCalled();
+    expect(result?.error).toBeNull();
   });
 
   it('ignores non-DOMException AbortError rejections when a range read is aborted', async () => {

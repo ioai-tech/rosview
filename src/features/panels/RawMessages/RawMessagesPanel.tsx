@@ -233,25 +233,16 @@ export function describeValue(
   return { text: Object.prototype.toString.call(value), kind: 'unknown' };
 }
 
-function valueColor(kind: ValueKind): string {
-  switch (kind) {
-    case 'string':
-      return 'rgb(163 230 53)'; // lime-300
-    case 'number':
-      return 'rgb(125 211 252)'; // sky-300
-    case 'boolean':
-      return 'rgb(196 181 253)'; // violet-300
-    case 'null':
-      return 'rgb(248 113 113)'; // red-400
-    case 'binary':
-      return 'rgb(251 191 36)'; // amber-400
-    case 'object':
-    case 'array':
-      return 'rgb(203 213 225)'; // slate-300
-    default:
-      return 'rgb(229 231 235)'; // gray-200
-  }
-}
+const VALUE_KIND_CLASS: Record<ValueKind, string> = {
+  string: 'text-emerald-600 dark:text-emerald-400',
+  number: 'text-amber-600 dark:text-amber-400 tabular-nums',
+  boolean: 'text-violet-600 dark:text-violet-400',
+  null: 'text-muted-foreground',
+  binary: 'text-sky-700 dark:text-sky-300',
+  object: 'text-muted-foreground',
+  array: 'text-muted-foreground',
+  unknown: 'text-foreground',
+};
 
 function serializeForCopy(value: unknown, binaryFormat: BinaryCopyFormat): unknown {
   if (value instanceof Uint8Array) {
@@ -284,7 +275,7 @@ function applyValueVisual(node: HTMLSpanElement, visual: ValueVisual): void {
   node.textContent = visual.text;
   if (node.dataset.kind !== visual.kind) {
     node.dataset.kind = visual.kind;
-    node.style.color = valueColor(visual.kind);
+    node.className = `min-w-0 truncate ${VALUE_KIND_CLASS[visual.kind]}`;
   }
 }
 
@@ -313,12 +304,12 @@ const RawMessageRow = React.memo(function RawMessageRow({
 
   return (
     <div
-      className="group flex h-[22px] items-center border-b border-border/30"
-      style={{ paddingLeft: row.depth * 14 }}
+      className="group flex h-[22px] items-center rounded-sm px-1 hover:bg-muted/40"
+      style={{ paddingLeft: row.depth * 14 + 4 }}
     >
       <button
         type="button"
-        className={`mr-1 inline-flex h-4 w-4 items-center justify-center rounded ${row.expandable ? 'hover:bg-muted' : 'opacity-20'}`}
+        className={`mr-1 inline-flex h-4 w-4 items-center justify-center rounded text-muted-foreground ${row.expandable ? 'hover:bg-muted hover:text-foreground' : 'opacity-0 pointer-events-none'}`}
         onClick={handleToggle}
       >
         {row.expandable ? (
@@ -326,11 +317,11 @@ const RawMessageRow = React.memo(function RawMessageRow({
         ) : null}
       </button>
       {/* A row is one line: the key and the copy label never wrap, the value truncates. */}
-      <span className="mr-2 shrink-0 whitespace-nowrap text-cyan-300">{row.key}:</span>
+      <span className="mr-2 shrink-0 whitespace-nowrap text-sky-600 dark:text-sky-400">{row.key}:</span>
       <span ref={valueRef} className="min-w-0 truncate" />
       <button
         type="button"
-        className="ml-2 shrink-0 whitespace-nowrap rounded px-1 text-[10px] text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground group-hover:opacity-100"
+        className="ml-auto shrink-0 whitespace-nowrap rounded px-1.5 text-[10px] text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground group-hover:opacity-100"
         onClick={handleCopy}
         data-testid="raw-messages-copy-field"
       >

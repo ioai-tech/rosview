@@ -5,35 +5,50 @@ import { formatDurationNs } from '@/shared/utils/time';
 import type { PlotDataset, PlotRuntimeSeries } from './datasets';
 import type { PlotXAxisMode } from './defaults';
 import { buildPlotTooltipRows, type PlotTooltipSeries } from './plotSeriesDisplay';
+import { getRosViewAxisColors, getRosViewCssVarColor, getRosViewRoot } from './chartTheme';
+import { nearestSampleIndex } from './plotDecimate';
 
 export interface PlotChartColors {
   axisStroke: string;
   gridStroke: string;
+  tickStroke: string;
   playheadStroke: string;
   cursorLabelText: string;
+  cursorLabelMutedText: string;
   cursorLabelBg: string;
   cursorLabelBorder: string;
+  cursorLabelHighlightBg: string;
 }
 
-function readCssColor(variable: string, fallback: string): string {
-  if (typeof document === 'undefined') return fallback;
-  const raw = getComputedStyle(document.documentElement).getPropertyValue(variable).trim();
-  if (!raw) return fallback;
-  return raw.startsWith('hsl') ? raw : `hsl(${raw})`;
-}
+export function readPlotChartColors(
+  hintEl?: HTMLElement | null,
+  resolvedTheme?: 'light' | 'dark',
+): PlotChartColors {
+  const root = getRosViewRoot(hintEl);
+  const dark =
+    resolvedTheme != null
+      ? resolvedTheme === 'dark'
+      : Boolean(root?.classList.contains('dark'));
+  const { axisStroke, gridStroke, tickStroke } = getRosViewAxisColors(root, dark);
 
-export function readPlotChartColors(): PlotChartColors {
-  const muted = readCssColor('--muted-foreground', '#888888');
-  const gridStroke = muted.startsWith('hsl')
-    ? muted.replace(')', ' / 0.12)').replace('hsl(', 'hsla(')
-    : `hsl(${muted} / 0.12)`;
   return {
-    axisStroke: muted,
+    axisStroke,
     gridStroke,
-    playheadStroke: readCssColor('--primary', '#f59e0b'),
-    cursorLabelText: readCssColor('--popover-foreground', '#f8fafc'),
-    cursorLabelBg: readCssColor('--popover', 'hsl(222 47% 11%)'),
-    cursorLabelBorder: readCssColor('--border', 'hsl(217 33% 17%)'),
+    tickStroke,
+    playheadStroke: getRosViewCssVarColor(root, '--destructive', '#ef4444'),
+    cursorLabelText: getRosViewCssVarColor(root, '--popover-foreground', dark ? '#fafafa' : '#18181b'),
+    cursorLabelMutedText: getRosViewCssVarColor(root, '--muted-foreground', dark ? '#a1a1aa' : '#71717a'),
+    cursorLabelBg: getRosViewCssVarColor(root, '--popover', dark ? 'rgb(28, 28, 28)' : 'rgb(255, 255, 255)'),
+    cursorLabelBorder: getRosViewCssVarColor(
+      root,
+      '--border',
+      dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.1)',
+    ),
+    cursorLabelHighlightBg: getRosViewCssVarColor(
+      root,
+      '--muted',
+      dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)',
+    ),
   };
 }
 
@@ -219,21 +234,22 @@ interface CursorLabelElements {
   tip: HTMLDivElement;
 }
 
-const TOOLTIP_MAX_ROWS = 16;
+const TOOLTIP_MAX_ROWS = 12;
 
 const cursorLabelsByChart = new WeakMap<uPlot, CursorLabelElements>();
 
 function applyCursorLabelStyle(el: HTMLDivElement, colors: PlotChartColors): void {
   el.style.position = 'absolute';
   el.style.display = 'none';
-  el.style.font = '10px ui-sans-serif, system-ui, sans-serif';
-  el.style.lineHeight = '1.2';
+  el.style.font = '11px ui-sans-serif, system-ui, -apple-system, sans-serif';
+  el.style.lineHeight = '1.3';
   el.style.padding = '2px 6px';
-  el.style.borderRadius = '4px';
+  el.style.borderRadius = '6px';
   el.style.background = colors.cursorLabelBg;
   el.style.color = colors.cursorLabelText;
   el.style.border = `1px solid ${colors.cursorLabelBorder}`;
-  el.style.boxShadow = '0 1px 4px rgba(0, 0, 0, 0.45)';
+  el.style.boxShadow = '0 6px 18px rgba(0, 0, 0, 0.18)';
+  el.style.backdropFilter = 'blur(8px)';
   el.style.pointerEvents = 'none';
   el.style.whiteSpace = 'nowrap';
   el.style.zIndex = '20';
@@ -246,10 +262,14 @@ function initCursorLabels(u: uPlot, colors: PlotChartColors): void {
   const yLabel = document.createElement('div');
   applyCursorLabelStyle(xLabel, colors);
   applyCursorLabelStyle(yLabel, colors);
+  xLabel.style.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+  yLabel.style.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
 
   const tip = document.createElement('div');
   applyCursorLabelStyle(tip, colors);
-  tip.style.padding = '4px 6px';
+  tip.style.padding = '6px 8px';
+  tip.style.minWidth = '150px';
+  tip.style.maxWidth = '300px';
   tip.dataset.testid = 'plot-hover-tooltip';
 
   u.over.appendChild(xLabel);
@@ -270,15 +290,17 @@ function updateCursorLabels(
   u: uPlot,
   xAxisMode: PlotXAxisMode,
   logStart: Time | undefined,
+  colors: PlotChartColors,
   getTooltipSeries?: () => PlotTooltipSeries[],
+  getFullData?: () => uPlot.AlignedData,
 ): void {
   const labels = cursorLabelsByChart.get(u);
   if (!labels) return;
 
   const cx = u.cursor.left ?? -1;
   const cy = u.cursor.top ?? -1;
-  const plotW = u.bbox.width;
-  const plotH = u.bbox.height;
+  const plotW = u.bbox.width / (window.devicePixelRatio || 1);
+  const plotH = u.bbox.height / (window.devicePixelRatio || 1);
 
   if (cx < 0 || cy < 0 || cx > plotW || cy > plotH) {
     hideCursorLabels(u);
@@ -300,7 +322,7 @@ function updateCursorLabels(
   labels.y.style.top = `${cy}px`;
   labels.y.style.transform = 'translateY(-50%)';
 
-  updateHoverTooltip(u, labels.tip, cx, cy, plotW, xAxisMode, logStart, getTooltipSeries);
+  updateHoverTooltip(u, labels.tip, cx, cy, plotW, plotH, xVal, xAxisMode, logStart, colors, getTooltipSeries, getFullData);
 }
 
 function updateHoverTooltip(
@@ -309,58 +331,126 @@ function updateHoverTooltip(
   cx: number,
   cy: number,
   plotW: number,
+  plotH: number,
+  cursorXVal: number,
   xAxisMode: PlotXAxisMode,
   logStart: Time | undefined,
+  colors: PlotChartColors,
   getTooltipSeries?: () => PlotTooltipSeries[],
+  getFullData?: () => uPlot.AlignedData,
 ): void {
-  const idx = u.cursor.idx;
-  if (!getTooltipSeries || idx == null) {
+  if (!getTooltipSeries) {
     tip.style.display = 'none';
     return;
   }
+
+  // Prefer full-resolution data for monotonic timestamp/index plots so hover values
+  // stay exact even when the canvas renders min/max decimated buckets.
+  const fullData = getFullData?.();
+  let sourceData: ReadonlyArray<ArrayLike<number | null | undefined>> =
+    u.data as ReadonlyArray<ArrayLike<number | null | undefined>>;
+  let idx: number | null = u.cursor.idx ?? null;
+
+  if (
+    fullData &&
+    (xAxisMode === 'timestamp' || xAxisMode === 'index') &&
+    fullData[0] &&
+    fullData[0].length > 0 &&
+    Number.isFinite(cursorXVal)
+  ) {
+    const fullIdx = nearestSampleIndex(fullData[0], cursorXVal);
+    if (fullIdx >= 0) {
+      sourceData = fullData as ReadonlyArray<ArrayLike<number | null | undefined>>;
+      idx = fullIdx;
+    }
+  }
+
+  if (idx == null || idx < 0) {
+    tip.style.display = 'none';
+    return;
+  }
+
   const meta = getTooltipSeries();
   const shown = meta.map((entry, i) => ({ ...entry, show: entry.show && u.series[i + 1]?.show !== false }));
-  const rows = buildPlotTooltipRows(u.data as ArrayLike<number | null>[], idx, shown);
+  const rows = buildPlotTooltipRows(sourceData, idx, shown);
   if (rows.length === 0) {
     tip.style.display = 'none';
     return;
   }
+
+  // Find the visible series closest vertically to the pointer for subtle emphasis.
+  let closestIdx = -1;
+  let closestDist = Infinity;
+  rows.forEach((row, rIdx) => {
+    const seriesIdx = meta.findIndex((m) => m.label === row.label && m.color === row.color);
+    const numeric = seriesIdx >= 0 ? sourceData[seriesIdx + 1]?.[idx] : null;
+    if (typeof numeric === 'number' && Number.isFinite(numeric)) {
+      const yPx = u.valToPos(numeric, 'y');
+      const dist = Math.abs(yPx - cy);
+      if (dist < closestDist) {
+        closestDist = dist;
+        closestIdx = rIdx;
+      }
+    }
+  });
+
   tip.replaceChildren();
-  const xVal = u.data[0]?.[idx];
-  if (xVal != null) {
+  const xVal = sourceData[0]?.[idx];
+  if (typeof xVal === 'number' && Number.isFinite(xVal)) {
     const head = document.createElement('div');
-    head.style.opacity = '0.7';
+    head.style.color = colors.cursorLabelMutedText;
+    head.style.fontFamily = 'ui-monospace, SFMono-Regular, Menlo, monospace';
+    head.style.fontSize = '10px';
+    head.style.marginBottom = '3px';
     head.textContent = formatPlotXValue(xVal, xAxisMode, logStart);
     tip.appendChild(head);
   }
-  for (const row of rows.slice(0, TOOLTIP_MAX_ROWS)) {
+
+  const visibleRows = rows.slice(0, TOOLTIP_MAX_ROWS);
+  visibleRows.forEach((row, rIdx) => {
     const line = document.createElement('div');
     line.style.display = 'flex';
     line.style.alignItems = 'center';
-    line.style.gap = '6px';
+    line.style.gap = '8px';
+    line.style.padding = '1px 4px';
+    line.style.margin = '0 -4px';
+    line.style.borderRadius = '4px';
+    if (rIdx === closestIdx) {
+      line.style.background = colors.cursorLabelHighlightBg;
+      line.style.fontWeight = '600';
+    }
     const swatch = document.createElement('span');
-    swatch.style.cssText = `display:inline-block;width:8px;height:8px;border-radius:2px;flex:none;background:${row.color}`;
+    swatch.style.cssText = `display:inline-block;width:10px;height:0;border-top:2px solid ${row.color};flex:none;`;
     const name = document.createElement('span');
     name.textContent = row.label;
     name.style.flex = '1';
+    name.style.minWidth = '0';
+    name.style.overflow = 'hidden';
+    name.style.textOverflow = 'ellipsis';
     const val = document.createElement('span');
     val.textContent = row.value;
+    val.style.fontFamily = 'ui-monospace, SFMono-Regular, Menlo, monospace';
     val.style.fontVariantNumeric = 'tabular-nums';
+    val.style.flexShrink = '0';
     line.append(swatch, name, val);
     tip.appendChild(line);
-  }
+  });
+
   if (rows.length > TOOLTIP_MAX_ROWS) {
     const more = document.createElement('div');
-    more.style.opacity = '0.7';
+    more.style.color = colors.cursorLabelMutedText;
+    more.style.fontSize = '10px';
+    more.style.marginTop = '2px';
     more.textContent = `+${rows.length - TOOLTIP_MAX_ROWS}`;
     tip.appendChild(more);
   }
   tip.style.display = 'block';
+
   // Flip to the left of the cursor when the right side would overflow the plot.
   const width = tip.offsetWidth;
   const flip = cx + 12 + width > plotW && cx - 12 - width > 0;
   tip.style.left = `${flip ? cx - 12 - width : cx + 12}px`;
-  const maxTop = Math.max(0, u.bbox.height - tip.offsetHeight);
+  const maxTop = Math.max(0, plotH - tip.offsetHeight);
   tip.style.top = `${Math.min(Math.max(0, cy - tip.offsetHeight / 2), maxTop)}px`;
 }
 
@@ -386,9 +476,11 @@ function drawPlayhead(
   if (xPos < left || xPos > left + width) return;
 
   const ctx = u.ctx;
+  const dpr = window.devicePixelRatio || 1;
   ctx.save();
   ctx.strokeStyle = stroke;
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1.5 * dpr;
+  ctx.setLineDash([4 * dpr, 3 * dpr]);
   ctx.globalAlpha = 0.9;
   ctx.beginPath();
   ctx.moveTo(xPos, top);
@@ -414,6 +506,8 @@ export interface PlotChartBuildContext {
   isLoading?: () => boolean;
   /** Current series labels/colors/units for the hover tooltip (read on every cursor move). */
   getTooltipSeries?: () => PlotTooltipSeries[];
+  /** Full-resolution aligned data used for accurate hover readouts when canvas is decimated. */
+  getFullData?: () => uPlot.AlignedData;
 }
 
 export type PlotUplotOptions = Omit<uPlot.Options, 'width' | 'height'>;
@@ -488,7 +582,7 @@ export function createPlotUplotOptions(
   hiddenSeries: Set<number>,
   ctx: PlotChartBuildContext,
 ): PlotUplotOptions {
-  const { colors, xAxisMode, xRange, logStart, getCurrentTimeSec, panelId, getTooltipSeries } = ctx;
+  const { colors, xAxisMode, xRange, logStart, getCurrentTimeSec, panelId, getTooltipSeries, getFullData } = ctx;
 
   const useRelativeTimeAxis = xAxisMode === 'timestamp' && logStart != null;
   const logStartSec = useRelativeTimeAxis ? timeToSec(logStart) : undefined;
@@ -506,6 +600,7 @@ export function createPlotUplotOptions(
 
   return {
     id: panelId,
+    padding: [8, 12, 2, 4],
     series: [
       { label: dataset.xLabel },
       ...dataset.series.map((series, index) =>
@@ -515,17 +610,21 @@ export function createPlotUplotOptions(
     axes: [
       {
         grid: { show: true, stroke: colors.gridStroke, width: 1 },
+        ticks: { show: true, stroke: colors.tickStroke, width: 1 },
         stroke: colors.axisStroke,
-        font: '10px sans-serif',
+        size: 24,
+        font: '10px ui-sans-serif, system-ui, sans-serif',
         ...(xAxisValues ? { values: xAxisValues } : {}),
         ...(xAxisSplits ? { splits: xAxisSplits } : {}),
       },
       {
         grid: { show: true, stroke: colors.gridStroke, width: 1 },
+        ticks: { show: true, stroke: colors.tickStroke, width: 1 },
         stroke: colors.axisStroke,
-        font: '10px sans-serif',
+        size: dataset.yUnit ? 56 : 48,
+        font: '10px ui-sans-serif, system-ui, sans-serif',
         ...(dataset.yUnit
-          ? { label: dataset.yUnit, labelSize: 14, labelFont: '10px sans-serif', size: 56 }
+          ? { label: dataset.yUnit, labelSize: 14, labelFont: '10px ui-sans-serif, system-ui, sans-serif' }
           : {}),
       },
     ],
@@ -548,7 +647,7 @@ export function createPlotUplotOptions(
     },
     hooks: {
       ready: [(u) => initCursorLabels(u, colors)],
-      setCursor: [(u) => updateCursorLabels(u, xAxisMode, logStart, getTooltipSeries)],
+      setCursor: [(u) => updateCursorLabels(u, xAxisMode, logStart, colors, getTooltipSeries, getFullData)],
       destroy: [(u) => destroyCursorLabels(u)],
       draw: [(u) => drawPlayhead(u, getCurrentTimeSec, colors.playheadStroke)],
     },
@@ -557,13 +656,13 @@ export function createPlotUplotOptions(
 
 export function mountPlotChart(
   container: HTMLElement,
-  dataset: PlotDataset,
+  data: uPlot.AlignedData,
   options: PlotUplotOptions,
   xRange?: { min: number; max: number },
 ): uPlot {
   const height = Math.max(container.offsetHeight || 200, 100);
   const width = container.offsetWidth || 400;
-  const chart = new uPlot({ ...options, width, height }, dataset.data, container);
+  const chart = new uPlot({ ...options, width, height }, data, container);
   if (xRange) {
     chart.setScale('x', xRange);
   }

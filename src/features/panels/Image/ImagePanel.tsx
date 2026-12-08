@@ -591,8 +591,7 @@ export const ImagePanel: React.FC<ImagePanelProps> = (props) => {
 
   return (
     <div
-      className="flex flex-col h-full overflow-hidden relative"
-      style={{ background: backgroundColor }}
+      className="flex flex-col h-full overflow-hidden relative bg-background text-foreground"
       data-testid="image-panel"
       data-h264-pressure={metrics?.pressureMode}
       data-h264-queue-frames={metrics?.queueFrames}
@@ -603,19 +602,19 @@ export const ImagePanel: React.FC<ImagePanelProps> = (props) => {
       data-h264-rendered-frames={metrics?.renderedFrames}
       data-h264-waiting-for-idr={metrics ? String(metrics.waitingForIdr) : undefined}
     >
-      <PanelTopicBar className="@container/topicbar border-zinc-800 bg-zinc-950">
+      <PanelTopicBar className="@container/topicbar bg-muted/20 border-border text-foreground">
         <TopicQuickPicker
           value={topic}
           onChange={(nextTopic) => setConfig((prev) => applyDepthTopicPreset(nextTopic, prev))}
           typeIncludes={[...IMAGE_PANEL_TOPIC_INCLUDES]}
           placeholder={formatMessage({ id: 'panels.framework.topicPicker.imagePlaceholder' })}
           className="min-w-0 flex-1"
-          triggerClassName="border-zinc-700 bg-zinc-950 text-zinc-100 hover:bg-zinc-900 hover:text-zinc-50"
+          triggerClassName="h-8 text-xs px-2 hover:bg-muted/60"
         />
         {/* Frame details sit in the bar, never over the picture; a narrow bar keeps its room for the topic. */}
         {showStatusText && status.phase === 'ready' && status.width && status.height && (
           <span
-            className="min-w-0 max-w-[45%] shrink truncate font-mono text-[10px] text-zinc-400 @max-[220px]/topicbar:hidden"
+            className="min-w-0 max-w-[45%] shrink truncate font-mono text-[10px] text-muted-foreground @max-[220px]/topicbar:hidden"
             title={`${status.width}x${status.height} ${status.encoding ?? ''}`.trim()}
             data-testid="image-panel-status"
           >
@@ -626,6 +625,7 @@ export const ImagePanel: React.FC<ImagePanelProps> = (props) => {
       <div
         ref={viewportRef}
         className="flex-1 relative min-h-0 min-w-0 flex items-center justify-center"
+        style={{ background: backgroundColor }}
       >
         <canvas
           ref={canvasRef}

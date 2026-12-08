@@ -165,7 +165,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside
       data-stacked={stacked ? 'true' : undefined}
-      className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-border/70 bg-card [container-name:sidebar] @container ${
+      className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-border bg-background [container-name:sidebar] @container ${
         stacked ? 'border-t' : 'border-r'
       }`}
     >

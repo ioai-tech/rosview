@@ -1,4 +1,3 @@
-import { GripVertical } from "lucide-react"
 import { Group, Panel, Separator, type GroupProps, type PanelProps, type SeparatorProps } from "react-resizable-panels"
 
 import { cn } from "@/shared/lib/utils"
@@ -17,26 +16,24 @@ const ResizablePanel = ({ className, ...props }: PanelProps) => (
   <Panel className={cn("min-h-0 min-w-0", className)} {...props} />
 )
 
+/**
+ * Clean, minimal splitter matching `@ioai/lerobot-studio`'s `ResizableSidebar`:
+ * quiet 1-token hairline that highlights subtly on hover/focus with no floating pill chrome.
+ */
 const ResizableHandle = ({
   className,
-  withHandle,
+  withHandle: _withHandle,
   ...props
 }: SeparatorProps & {
   withHandle?: boolean
 }) => (
   <Separator
     className={cn(
-      "relative hidden h-full w-0.5 shrink-0 bg-border/70 transition-colors hover:bg-primary/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 md:block aria-[orientation=horizontal]:h-0.5 aria-[orientation=horizontal]:w-full",
+      "relative hidden h-full w-1 shrink-0 cursor-col-resize bg-border/60 transition-colors duration-150 hover:bg-primary/40 focus-visible:bg-primary/60 focus-visible:outline-hidden md:block aria-[orientation=horizontal]:h-1 aria-[orientation=horizontal]:w-full aria-[orientation=horizontal]:cursor-row-resize",
       className,
     )}
     {...props}
-  >
-    {withHandle ? (
-      <div className="absolute left-1/2 top-1/2 z-10 flex h-6 w-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-sm border border-border bg-background">
-        <GripVertical className="h-3.5 w-3.5 text-muted-foreground" />
-      </div>
-    ) : null}
-  </Separator>
+  />
 )
 
 export { ResizableHandle, ResizablePanel, ResizablePanelGroup }
