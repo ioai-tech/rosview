@@ -104,23 +104,24 @@ describe('usePlotPanelData after a failed read (m-3)', () => {
     expect(getMessagesInTimeRange.mock.calls.length).toBe(calls);
   });
 
-  it('recenters a windowed plot during continuous playback via subscribeCurrentTime', async () => {
+  it('reads the full recording range with spread focus instead of clamping to a ±30s window', async () => {
     const longEnd = { sec: 180, nsec: 0 };
-    let currentTime = { sec: 0, nsec: 0 };
-    const listeners = new Set<(time: { sec: number; nsec: number }) => void>();
-    const getMessagesInTimeRange = vi.fn(async () => []);
+    const currentTime = { sec: 45, nsec: 0 };
+    const getReadBoundaries = vi.fn(async () => [
+      { sec: 0, nsec: 0 },
+      { sec: 60, nsec: 0 },
+      { sec: 120, nsec: 0 },
+    ]);
+    const streamMessagesInTimeRange = vi.fn(async function* () {
+      yield [];
+    });
     const player = {
-      getMessagesInTimeRange,
+      getReadBoundaries,
+      streamMessagesInTimeRange,
       getCurrentTime: () => currentTime,
-      subscribeCurrentTime: (cb: (time: { sec: number; nsec: number }) => void) => {
-        listeners.add(cb);
-        return () => {
-          listeners.delete(cb);
-        };
-      },
     } as unknown as Player;
 
-    function WindowedProbe() {
+    function FullRangeSpreadProbe() {
       result = usePlotPanelData({
         player,
         config,
@@ -128,22 +129,82 @@ describe('usePlotPanelData after a failed read (m-3)', () => {
         hasPlotPaths: true,
         startTime: start,
         endTime: longEnd,
-        windowed: true,
+        spreadFocus: true,
       });
       return null;
     }
 
-    await act(async () => root.render(<WindowedProbe />));
+    await act(async () => root.render(<FullRangeSpreadProbe />));
     await settle();
-    expect(result?.window).toEqual({ start: { sec: 0, nsec: 0 }, end: { sec: 30, nsec: 0 } });
-
-    // Advance playhead near the right edge without touching Zustand activeData.currentTime.
-    currentTime = { sec: 26, nsec: 0 };
-    await act(async () => {
-      for (const cb of listeners) cb(currentTime);
+    expect(getReadBoundaries).toHaveBeenCalledWith({
+      start,
+      end: longEnd,
+      topics,
     });
+    expect(streamMessagesInTimeRange).toHaveBeenCalled();
+    expect(result?.error).toBeNull();
+  });
+
+  it('coalesces <=60s remote recordings into <=24 contiguous reads and samples 16 chunks for >60s remote recordings', async () => {
+    const shortEnd = { sec: 12, nsec: 0 };
+    const shortCalls: Array<{ start: number; end: number }> = [];
+    const shortStream = vi.fn(async function* ({ start: s, end: e }: { start: { sec: number; nsec: number }; end: { sec: number; nsec: number } }) {
+      shortCalls.push({ start: s.sec + s.nsec / 1e9, end: e.sec + e.nsec / 1e9 });
+      yield [];
+    });
+    const shortPlayer = {
+      getReadBoundaries: vi.fn(async () => Array.from({ length: 60 }, (_, i) => ({ sec: 0, nsec: i * 200_000_000 }))),
+      streamMessagesInTimeRange: shortStream,
+      getCurrentTime: () => start,
+    } as unknown as Player;
+
+    function ShortRemoteProbe() {
+      result = usePlotPanelData({
+        player: shortPlayer,
+        config,
+        activeTopics: topics,
+        hasPlotPaths: true,
+        startTime: start,
+        endTime: shortEnd,
+        spreadFocus: true,
+      });
+      return null;
+    }
+
+    await act(async () => root.render(<ShortRemoteProbe />));
     await settle();
-    expect(result?.window).toEqual({ start: { sec: 0, nsec: 0 }, end: { sec: 56, nsec: 0 } });
+    // 60 chunks coalesced into <= 24 contiguous pieces covering the full 12s range without gaps.
+    expect(shortStream.mock.calls.length).toBeLessThanOrEqual(24);
+    shortCalls.sort((a, b) => a.start - b.start);
+    expect(shortCalls[0].start).toBe(0);
+    expect(shortCalls[shortCalls.length - 1].end).toBe(12);
+
+    const longEnd = { sec: 150, nsec: 0 };
+    const longStream = vi.fn(async function* () {
+      yield [];
+    });
+    const longPlayer = {
+      getReadBoundaries: vi.fn(async () => Array.from({ length: 120 }, (_, i) => ({ sec: i, nsec: 0 }))),
+      streamMessagesInTimeRange: longStream,
+      getCurrentTime: () => start,
+    } as unknown as Player;
+
+    function LongRemoteProbe() {
+      result = usePlotPanelData({
+        player: longPlayer,
+        config,
+        activeTopics: topics,
+        hasPlotPaths: true,
+        startTime: start,
+        endTime: longEnd,
+        spreadFocus: true,
+      });
+      return null;
+    }
+
+    await act(async () => root.render(<LongRemoteProbe />));
+    await settle();
+    expect(longStream).toHaveBeenCalledTimes(16);
   });
 
   it('ignores non-DOMException AbortError rejections when a range read is aborted', async () => {

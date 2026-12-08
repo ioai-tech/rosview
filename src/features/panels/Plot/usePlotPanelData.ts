@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { timeToSec } from '@/core/analysis/timeSeries';
 import type { Player, ReadErrorKind } from '@/core/types/player';
 import { readErrorKind } from '@/core/players/readErrorKind';
 import { useReadRetry } from '@/features/panels/common/useReadRetry';
 import type { Time } from '@/core/types/ros';
 import { useMessagePipelineStore } from '@/core/pipeline/store';
-import { fromNano, toNano } from '@/shared/utils/time';
 import type { PlotDataset } from './datasets';
 import type { PlotConfig } from './defaults';
 import { PlotDatasetAccumulator } from './plotDatasetAccumulator';
@@ -20,22 +20,26 @@ import type { PlotDatasetWarning } from './plotWarnings';
 const MIN_DATASET_FLUSH_MS = 150;
 /** Coarser chart rebuild interval while playing so Plot updates never jank multi-camera video. */
 const MIN_PLAYING_DATASET_FLUSH_MS = 400;
-
-/** Remote range-backed sources: how much recording around the playhead a Plot reads. */
-export const REMOTE_PLOT_WINDOW_SEC = 30;
-/** The window recentres when the playhead gets this close to its edge (seconds). */
-const REMOTE_PLOT_EDGE_SEC = 5;
-
-function clampWindow(centerNs: bigint, start: Time, end: Time): { start: Time; end: Time } {
-  const half = BigInt(REMOTE_PLOT_WINDOW_SEC) * 1_000_000_000n;
-  const s = toNano(start);
-  const e = toNano(end);
-  let from = centerNs - half;
-  let to = centerNs + half;
-  if (from < s) from = s;
-  if (to > e) to = e;
-  return { start: fromNano(from), end: fromNano(to) };
-}
+/**
+ * Remote recordings longer than this duration (seconds) sample evenly-spaced single chunks
+ * across `[startTime, endTime]` instead of downloading 100% of interleaved multi-camera chunks.
+ * Shorter recordings (`<= 60s`) coalesce adjacent chunks into coarse contiguous reads so full
+ * fidelity is preserved with very few HTTP Range requests.
+ */
+const REMOTE_SAMPLE_DURATION_THRESHOLD_SEC = 60;
+/**
+ * Maximum number of evenly-spaced single chunks sampled across `[startTime, endTime]`
+ * for long remote range-backed recordings (`spreadFocus` with duration > 60 s).
+ * Kept low so remote plots never trigger frequent Range request storms.
+ */
+const MAX_REMOTE_SAMPLE_PIECES = 16;
+/**
+ * Maximum number of coarse contiguous pieces for short (`<= 60 s`) remote recordings.
+ * Groups adjacent chunks into larger sequential reads (~2+ chunks per piece) so RangeSource
+ * coalesces transfers instead of issuing fragmented per-chunk Range request storms while
+ * still covering the full timeline cleanly within the first 25% of bytes.
+ */
+const MAX_REMOTE_CONTIGUOUS_PIECES = 24;
 
 const EMPTY_DATASET: PlotDataset = {
   xLabel: 'time',
@@ -59,10 +63,11 @@ export interface UsePlotPanelDataArgs {
   endTime?: Time;
   randomAccessByTopic?: boolean;
   /**
-   * Remote range-backed recording: read only a window (+/- {@link REMOTE_PLOT_WINDOW_SEC}) around
-   * the playhead and recentre it as the playhead moves, instead of every chunk of the file.
+   * When true (remote range-backed recording), read the full `[startTime, endTime]`
+   * coarse-to-fine around the playhead (`readSpread`) so the full timeline takes
+   * shape after a fraction of the bytes and refines progressively.
    */
-  windowed?: boolean;
+  spreadFocus?: boolean;
 }
 
 export interface UsePlotPanelDataResult {
@@ -72,8 +77,6 @@ export interface UsePlotPanelDataResult {
   error: string | null;
   /** The known kind of `error`, for a localized message. */
   errorKind?: ReadErrorKind;
-  /** The loaded window when `windowed` (the x axis follows it), else null. */
-  window: { start: Time; end: Time } | null;
 }
 
 export function usePlotPanelData({
@@ -84,48 +87,14 @@ export function usePlotPanelData({
   startTime,
   endTime,
   randomAccessByTopic,
-  windowed = false,
+  spreadFocus = false,
 }: UsePlotPanelDataArgs): UsePlotPanelDataResult {
   const [dataset, setDataset] = useState<PlotDataset>(EMPTY_DATASET);
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState<PlotRangeReadProgress | null>(null);
   const [error, setError] = useState<{ message: string; kind?: ReadErrorKind } | null>(null);
-  // Retry (`Player.retry()`) reads a failed window again, without a seek.
+  // Retry (`Player.retry()`) reads the recording again without a seek.
   const readAttempt = useReadRetry(error != null);
-
-  // Window of the recording that is loaded when `windowed`; recentred when the playhead nears its edge.
-  const [windowRange, setWindowRange] = useState<{ start: Time; end: Time } | null>(null);
-  useEffect(() => {
-    if (!windowed || !startTime || !endTime) {
-      setWindowRange(null);
-      return;
-    }
-    const edge = BigInt(REMOTE_PLOT_EDGE_SEC) * 1_000_000_000n;
-    const startNs = toNano(startTime);
-    const endNs = toNano(endTime);
-    let currentRange: { start: Time; end: Time } | null = null;
-    const recentreAt = (current: Time): void => {
-      const center = toNano(current);
-      if (currentRange) {
-        const prevStart = toNano(currentRange.start);
-        const prevEnd = toNano(currentRange.end);
-        const atStart = prevStart <= startNs;
-        const atEnd = prevEnd >= endNs;
-        const lowOk = atStart || center - prevStart > edge;
-        const highOk = atEnd || prevEnd - center > edge;
-        if (center >= prevStart && center <= prevEnd && lowOk && highOk) return;
-      }
-      currentRange = clampWindow(center, startTime, endTime);
-      setWindowRange(currentRange);
-    };
-    const readCurrent = (): Time =>
-      player.getCurrentTime?.() ?? useMessagePipelineStore.getState().playerState.activeData?.currentTime ?? startTime;
-    recentreAt(readCurrent());
-    if (typeof player.subscribeCurrentTime === 'function') {
-      return player.subscribeCurrentTime(recentreAt);
-    }
-    return useMessagePipelineStore.subscribe(() => recentreAt(readCurrent()));
-  }, [player, windowed, startTime, endTime]);
 
   const dataConfigKey = useMemo(() => plotDataConfigKey(config), [config]);
   const enabledSeriesKey = useMemo(() => plotEnabledSeriesKey(config), [config]);
@@ -148,11 +117,6 @@ export function usePlotPanelData({
   const datasetFrameRef = useRef<number | null>(null);
   const datasetTimeoutRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
   const lastDatasetFlushMsRef = useRef(0);
-  const lastQueryIdentityRef = useRef<{
-    player: Player;
-    topicsKey: string;
-    dataConfigKey: string;
-  } | null>(null);
 
   const flushProgress = useCallback(() => {
     progressFrameRef.current = null;
@@ -182,8 +146,7 @@ export function usePlotPanelData({
   }, []);
 
   useEffect(() => {
-    if (!startTime || !endTime || activeTopics.length === 0 || !hasPlotPaths || (windowed && !windowRange)) {
-      lastQueryIdentityRef.current = null;
+    if (!startTime || !endTime || activeTopics.length === 0 || !hasPlotPaths) {
       setDataset(EMPTY_DATASET);
       setLoading(false);
       setProgress(null);
@@ -192,21 +155,7 @@ export function usePlotPanelData({
     }
 
     const controller = new AbortController();
-    // On windowed recenters for the same recording/topic/config, keep the previous
-    // chart visible until the new window streams in rather than flashing blank.
-    // Switching topic, series config, or recording still clears immediately.
-    const topicsKey = activeTopics.join('\n');
-    const prevIdentity = lastQueryIdentityRef.current;
-    const isWindowRecenterOnly =
-      windowed &&
-      prevIdentity != null &&
-      prevIdentity.player === player &&
-      prevIdentity.topicsKey === topicsKey &&
-      prevIdentity.dataConfigKey === dataConfigKey;
-    lastQueryIdentityRef.current = { player, topicsKey, dataConfigKey };
-    if (!isWindowRecenterOnly) {
-      setDataset(EMPTY_DATASET);
-    }
+    setDataset(EMPTY_DATASET);
     setLoading(true);
     setProgress(null);
     setError(null);
@@ -245,18 +194,24 @@ export function usePlotPanelData({
       }, delayMs);
     };
 
+    const durationSec = timeToSec(endTime) - timeToSec(startTime);
+
     void readPlotRangeIncremental({
       player,
-      start: windowed && windowRange ? windowRange.start : startTime,
-      end: windowed && windowRange ? windowRange.end : endTime,
+      start: startTime,
+      end: endTime,
       topics: activeTopics,
       signal: controller.signal,
       onProgress,
       maxMessages,
-      // A remote window is read coarse to fine around the playhead: its whole shape shows early.
-      focus: windowed
+      // Remote range-backed recordings load calmly in a single lane with coarse coalesced
+      // pieces (<= 60s) or 16 evenly-spaced sampled chunks (> 60s) to avoid Range request storms.
+      focus: spreadFocus
         ? (player.getCurrentTime?.() ?? useMessagePipelineStore.getState().playerState.activeData?.currentTime ?? startTime)
         : undefined,
+      maxPieces: spreadFocus && durationSec > REMOTE_SAMPLE_DURATION_THRESHOLD_SEC ? MAX_REMOTE_SAMPLE_PIECES : undefined,
+      maxContiguousPieces: spreadFocus ? MAX_REMOTE_CONTIGUOUS_PIECES : undefined,
+      concurrency: spreadFocus ? 1 : undefined,
       onBatch: ({ messages }) => {
         accumulator.append(messages);
         scheduleDatasetFlush();
@@ -269,7 +224,6 @@ export function usePlotPanelData({
       })
       .catch((err: unknown) => {
         if (!controller.signal.aborted && !isAbortError(err)) {
-          // What was read before the failure stays on the chart; the error says the rest is missing.
           cancelDatasetFlush();
           flushDataset();
           setError({ message: err instanceof Error ? err.message : String(err), kind: readErrorKind(err) });
@@ -306,14 +260,12 @@ export function usePlotPanelData({
     player,
     randomAccessByTopic,
     readAttempt,
+    spreadFocus,
     startTime,
-    windowed,
-    windowRange,
   ]);
 
   // Toggling series visibility (`series.enabled`) re-renders the dataset with
-  // the new enabled filter but never re-ingests data, which keeps the chart
-  // smooth and avoids the "loading" flash on every checkbox click.
+  // the new enabled filter without re-ingesting data.
   useEffect(() => {
     const accumulator = accumulatorRef.current;
     if (!accumulator) return;
@@ -321,8 +273,7 @@ export function usePlotPanelData({
   }, [enabledSeriesKey]);
 
   // Changing a series' visual config (line style/size/color/label) rebuilds the
-  // dataset with the live visuals overlaid — a cheap re-render that never
-  // re-ingests data and lets the chart apply styles incrementally.
+  // dataset with the live visuals overlaid without re-ingesting data.
   useEffect(() => {
     const accumulator = accumulatorRef.current;
     if (!accumulator) return;
@@ -335,6 +286,5 @@ export function usePlotPanelData({
     progress,
     error: error?.message ?? null,
     errorKind: error?.kind,
-    window: windowed ? windowRange : null,
   };
 }

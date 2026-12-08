@@ -26,6 +26,7 @@ export { clearCache } from '../infra/range/rangeCache';
 export type { RosViewMessageKey, RosViewMessageOverrides } from '../shared/intl/loadRosViewMessages';
 export { RosViewProvider, useRosViewTheme } from '../features/viewer/RosViewProvider';
 export type { RosViewProviderProps } from '../features/viewer/RosViewProvider';
+export type { RosViewThemeColors, RosViewThemeTokens } from '../features/viewer/themeTokens';
 
 // ---------------------------------------------------------------------------
 // Embed helpers

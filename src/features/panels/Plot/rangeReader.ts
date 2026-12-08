@@ -33,6 +33,24 @@ export interface PlotRangeIncrementalReadArgs extends PlotRangeReadArgs {
    * fraction of its bytes, and the detail near `focus` first, instead of filling it left to right.
    */
   focus?: Time;
+  /**
+   * When set and the source reports more chunk boundaries than `maxPieces`, sample `maxPieces`
+   * evenly-spaced single-chunk spans across `[start, end]` (always including the first and last
+   * chunk). Keeps full-range plots bandwidth- and request-bounded on long interleaved remote
+   * recordings without downloading the whole file or firing frequent Range requests.
+   */
+  maxPieces?: number;
+  /**
+   * Cap on the number of contiguous pieces grouped from chunk boundaries when not sampling
+   * (`maxPieces` unset). Coalesces adjacent chunks into fewer, larger sequential reads so
+   * remote links avoid fragmented per-chunk Range request storms. Defaults to `MAX_SPREAD_PIECES`.
+   */
+  maxContiguousPieces?: number;
+  /**
+   * Parallel piece-reading lanes inside `readSpread`. Pass `1` on remote links so plots load
+   * calmly in a single background lane without competing Range requests. Defaults to `SPREAD_CONCURRENCY`.
+   */
+  concurrency?: number;
 }
 
 /** At most this many pieces: finer adds per-read overhead without showing more of the range. */
@@ -90,11 +108,49 @@ export function spreadReadOrder(count: number, focusIndex: number): number[] {
   return order;
 }
 
-/** Pieces `[b_i, b_{i+1})` of `[start, end]`, at most {@link MAX_SPREAD_PIECES}. */
-function piecesFromBoundaries(boundaries: Time[], end: Time): Array<{ start: Time; end: Time }> {
-  const stride = Math.ceil(boundaries.length / MAX_SPREAD_PIECES);
-  const starts = boundaries.filter((_, i) => i % stride === 0).map(toNano);
+/**
+ * Pieces from chunk boundaries over `[start, end]`.
+ *
+ * Without `maxPieces`: contiguous pieces covering 100% of the range (at most {@link MAX_SPREAD_PIECES}).
+ * With `maxPieces`: when `boundaries.length > maxPieces`, picks `maxPieces` evenly-spaced single
+ * chunk spans `[b_idx, b_{idx+1} - 1ns]` spanning `[0, boundaries.length - 1]` (always including
+ * the first and last chunk) so full-range plots stay bandwidth-bounded on long remote files.
+ */
+function piecesFromBoundaries(
+  boundaries: Time[],
+  end: Time,
+  maxPieces?: number,
+  maxContiguousPieces: number = MAX_SPREAD_PIECES,
+): Array<{ start: Time; end: Time }> {
+  const ns = boundaries.map(toNano);
   const endNs = toNano(end);
+  if (maxPieces != null && maxPieces >= 2 && ns.length > maxPieces) {
+    const pieces: Array<{ start: Time; end: Time }> = [];
+    let lastIdx = -1;
+    for (let k = 0; k < maxPieces; k++) {
+      const idx = Math.round((k * (ns.length - 1)) / (maxPieces - 1));
+      if (idx === lastIdx) continue;
+      lastIdx = idx;
+      pieces.push({
+        start: fromNano(ns[idx]),
+        end: fromNano(idx + 1 < ns.length ? ns[idx + 1] - 1n : endNs),
+      });
+    }
+    return pieces;
+  }
+  const contiguousCap = Math.max(1, Math.min(MAX_SPREAD_PIECES, Math.floor(maxContiguousPieces)));
+  const starts: bigint[] = [];
+  if (ns.length <= contiguousCap) {
+    starts.push(...ns);
+  } else {
+    let lastIdx = -1;
+    for (let k = 0; k < contiguousCap; k++) {
+      const idx = Math.floor((k * ns.length) / contiguousCap);
+      if (idx === lastIdx) continue;
+      lastIdx = idx;
+      starts.push(ns[idx]);
+    }
+  }
   return starts.map((s, i) => ({
     start: fromNano(s),
     end: fromNano(i + 1 < starts.length ? starts[i + 1] - 1n : endNs),
@@ -142,8 +198,9 @@ async function readSpread(
       throw err;
     }
   };
+  const laneCount = Math.max(1, Math.min(args.concurrency ?? SPREAD_CONCURRENCY, order.length));
   try {
-    await Promise.all(Array.from({ length: Math.min(SPREAD_CONCURRENCY, order.length) }, lane));
+    await Promise.all(Array.from({ length: laneCount }, lane));
   } finally {
     signal?.removeEventListener('abort', onAbort);
   }
@@ -274,6 +331,9 @@ export async function readPlotRangeIncremental({
   onBatch,
   maxMessages,
   focus,
+  maxPieces,
+  maxContiguousPieces,
+  concurrency,
 }: PlotRangeIncrementalReadArgs): Promise<MessageEvent[]> {
   if (topics.length === 0 || (!player.getMessagesInTimeRange && !player.streamMessagesInTimeRange)) return [];
   const uniqueTopics = Array.from(new Set(topics)).sort();
@@ -282,8 +342,8 @@ export async function readPlotRangeIncremental({
     assertNotAborted(signal);
     if (boundaries && boundaries.length >= 3) {
       return readSpread(
-        { player, start, end, topics: uniqueTopics, signal, onProgress, onBatch, maxMessages },
-        piecesFromBoundaries(boundaries, end),
+        { player, start, end, topics: uniqueTopics, signal, onProgress, onBatch, maxMessages, concurrency },
+        piecesFromBoundaries(boundaries, end, maxPieces, maxContiguousPieces),
         focus,
       );
     }

@@ -4,9 +4,12 @@ import { getRosViewMessages, type RosViewLocale, type RosViewMessageOverrides } 
 import { Toaster } from '@/shared/ui/sonner';
 import { useMessagePipeline } from '@/core/pipeline/useMessagePipeline';
 import type { MessagePipelineState } from '@/core/pipeline/store';
+import { useThemeTokens, type RosViewThemeTokens } from './themeTokens';
 
 export interface RosViewProviderProps {
   theme?: 'light' | 'dark' | 'system';
+  /** Host brand tokens applied on `#rosview-root` (primary, radius, fontFamily; optional `dark` overrides). */
+  themeTokens?: RosViewThemeTokens;
   language?: RosViewLocale;
   /** Replaces catalog copy by message id (ICU message strings). */
   messages?: RosViewMessageOverrides;
@@ -47,11 +50,15 @@ function intlLocaleFor(lang: RosViewLocale): string {
 
 export const RosViewProvider: React.FC<RosViewProviderProps> = ({
   theme = 'system',
+  themeTokens,
   language = 'en',
   messages: messageOverrides,
   children,
 }) => {
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() => resolveTheme(theme));
+  const [rootEl, setRootEl] = useState<HTMLDivElement | null>(null);
+
+  useThemeTokens(rootEl, themeTokens, resolvedTheme);
 
   useEffect(() => {
     if (theme !== 'system') {
@@ -90,6 +97,7 @@ export const RosViewProvider: React.FC<RosViewProviderProps> = ({
   return (
     <RosViewThemeContext.Provider value={contextValue}>
       <div
+        ref={setRootEl}
         id="rosview-root"
         data-language={language}
         data-theme={resolvedTheme}

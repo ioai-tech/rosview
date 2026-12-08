@@ -155,26 +155,28 @@ export function resolveEventTimestamp(
 /**
  * Downsample `points` to at most `maxPoints` using a min/max/last strategy:
  * each bucket contributes up to three representative points (minimum, maximum,
- * and the last value) so the envelope shape of the series is preserved.
- *
- * When the result still exceeds `maxPoints`, the oldest points are dropped to
- * retain the most recent data (optimised for live streaming dashboards).
+ * and the last value) so the full-range envelope shape of the series is preserved
+ * without truncating the start or end of the recording.
  */
 export function downsampleMinMaxLast(points: NumericPoint[], maxPoints: number): NumericPoint[] {
   if (maxPoints <= 0 || points.length <= maxPoints) return points;
   const bucketCount = Math.max(1, Math.floor(maxPoints / 3));
-  const bucketSize = Math.ceil(points.length / bucketCount);
   const out: NumericPoint[] = [];
-  for (let start = 0; start < points.length; start += bucketSize) {
-    const bucket = points.slice(start, start + bucketSize).filter((point) => point.y != null);
-    if (bucket.length === 0) continue;
-    let min = bucket[0];
-    let max = bucket[0];
-    for (const point of bucket) {
-      if ((point.y ?? 0) < (min.y ?? 0)) min = point;
-      if ((point.y ?? 0) > (max.y ?? 0)) max = point;
+  for (let b = 0; b < bucketCount; b++) {
+    const start = Math.floor((b * points.length) / bucketCount);
+    const end = Math.floor(((b + 1) * points.length) / bucketCount);
+    if (end <= start) continue;
+    let min: NumericPoint | undefined;
+    let max: NumericPoint | undefined;
+    let last: NumericPoint | undefined;
+    for (let i = start; i < end; i++) {
+      const point = points[i];
+      if (point.y == null) continue;
+      if (!min || point.y < (min.y as number)) min = point;
+      if (!max || point.y > (max.y as number)) max = point;
+      last = point;
     }
-    const last = bucket[bucket.length - 1];
+    if (!min || !max || !last) continue;
     for (const point of [min, max, last].sort((a, b) => a.x - b.x)) {
       const previous = out[out.length - 1];
       if (!previous || previous.x !== point.x || previous.y !== point.y) {
@@ -182,6 +184,5 @@ export function downsampleMinMaxLast(points: NumericPoint[], maxPoints: number):
       }
     }
   }
-  // Retain the most recent points when the downsampled result still overshoots.
-  return out.length > maxPoints ? out.slice(out.length - maxPoints) : out;
+  return out;
 }

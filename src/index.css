@@ -43,63 +43,65 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /*
- * Design tokens ported from `theme.extend` in tailwind.config.js.
- * `inline` is required: the token values are CSS variables declared on the
- * scoped root, so utilities must resolve `hsl(var(--…))` on the element that
- * uses them instead of copying it into a `:root` variable the host page cannot
- * see. Without `inline`, `var(--border)` would be unresolved on `:root`.
+ * Design tokens mapped directly to complete CSS color values declared on the
+ * scoped `#rosview-root` root (aligned with shadcn v4 / @ioai/lerobot-studio).
+ * `inline` ensures utilities resolve `var(--…)` dynamically on the element
+ * rather than copying unresolved references into `:root`.
+ * Using complete color values (never `hsl(var(--…))`) guarantees that even if
+ * a host or sibling package defines `--border` / `--primary` in `oklch()` or
+ * hex, utilities never fail with Invalid At Computed-Value Time (IACVT).
  */
 @theme inline {
-  --color-border: hsl(var(--border));
-  --color-input: hsl(var(--input));
-  --color-ring: hsl(var(--ring));
-  --color-background: hsl(var(--background));
-  --color-foreground: hsl(var(--foreground));
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
 
-  --color-primary: hsl(var(--primary));
-  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
 
-  --color-secondary: hsl(var(--secondary));
-  --color-secondary-foreground: hsl(var(--secondary-foreground));
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
 
-  --color-muted: hsl(var(--muted));
-  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
 
-  --color-accent: hsl(var(--accent));
-  --color-accent-foreground: hsl(var(--accent-foreground));
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
 
-  --color-destructive: hsl(var(--destructive));
-  --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
 
-  --color-popover: hsl(var(--popover));
-  --color-popover-foreground: hsl(var(--popover-foreground));
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
 
-  --color-card: hsl(var(--card));
-  --color-card-foreground: hsl(var(--card-foreground));
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
 
-  --color-sidebar: hsl(var(--sidebar));
-  --color-sidebar-foreground: hsl(var(--sidebar-foreground));
-  --color-sidebar-primary: hsl(var(--sidebar-primary));
-  --color-sidebar-primary-foreground: hsl(var(--sidebar-primary-foreground));
-  --color-sidebar-accent: hsl(var(--sidebar-accent));
-  --color-sidebar-accent-foreground: hsl(var(--sidebar-accent-foreground));
-  --color-sidebar-border: hsl(var(--sidebar-border));
-  --color-sidebar-ring: hsl(var(--sidebar-ring));
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
 
-  --color-chart-1: hsl(var(--chart-1));
-  --color-chart-2: hsl(var(--chart-2));
-  --color-chart-3: hsl(var(--chart-3));
-  --color-chart-4: hsl(var(--chart-4));
-  --color-chart-5: hsl(var(--chart-5));
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
 
-  --color-annotation-accent: hsl(var(--annotation-accent));
-  --color-annotation-row-active: hsl(var(--annotation-row-active-bg));
-  --color-annotation-row-selected: hsl(var(--annotation-row-selected-bg));
-  --color-annotation-danger: hsl(var(--annotation-danger));
-  --color-annotation-warning: hsl(var(--annotation-warning));
-  --color-annotation-success: hsl(var(--annotation-success));
+  --color-annotation-accent: var(--annotation-accent);
+  --color-annotation-row-active: var(--annotation-row-active-bg);
+  --color-annotation-row-selected: var(--annotation-row-selected-bg);
+  --color-annotation-danger: var(--annotation-danger);
+  --color-annotation-warning: var(--annotation-warning);
+  --color-annotation-success: var(--annotation-success);
 
-  /* Was `borderRadius: { lg, md, sm }` — keeps the shadcn radius maths. */
+  /* Keeps the shadcn radius maths. */
   --radius-lg: var(--radius);
   --radius-md: calc(var(--radius) - 2px);
   --radius-sm: calc(var(--radius) - 4px);
@@ -149,8 +151,8 @@
   #rosview-root & {
     width: 32px;
     height: 32px;
-    border: 3px solid hsl(var(--muted));
-    border-top-color: hsl(var(--primary));
+    border: 3px solid var(--muted);
+    border-top-color: var(--primary);
     border-radius: 50%;
     animation: ros-spin 0.8s linear infinite;
     will-change: transform;
@@ -164,21 +166,21 @@
   }
 
   #rosview-root & .annotation-field-shell + .annotation-field-shell {
-    border-top: 1px solid hsl(var(--border));
+    border-top: 1px solid var(--border);
     padding-top: 12px;
   }
 
   #rosview-root & [data-slot='select-trigger'] {
-    border-color: #c4c4c4;
+    border-color: var(--border);
     border-radius: 0;
-    background-color: hsl(var(--background));
+    background-color: var(--background);
     box-shadow: none;
   }
 }
 
 @utility annotation-field-shell {
   #rosview-root .annotation-marker-form & + & {
-    border-top: 1px solid hsl(var(--border));
+    border-top: 1px solid var(--border);
     padding-top: 12px;
   }
 }
@@ -252,7 +254,7 @@
     padding: 0;
     border-width: 0;
     border-style: solid;
-    border-color: hsl(var(--border));
+    border-color: var(--border);
   }
   #rosview-root button, #rosview-root select { text-transform: none; }
   #rosview-root button,
@@ -283,95 +285,104 @@
   #rosview-root :where(.border, .border-x, .border-y, .border-t, .border-r, .border-b, .border-l) {
     border-width: 0;
     border-style: solid;
-    border-color: hsl(var(--border));
+    border-color: var(--border);
   }
 }
 
-@layer base {
-  /* Scope tokens to embed root (align with LeRobot / shadcn scoped apps) */
-  #rosview-root {
-    --background: 0 0% 100%;
-    --foreground: 222.2 84% 4.9%;
-    --card: 0 0% 100%;
-    --card-foreground: 222.2 84% 4.9%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 222.2 84% 4.9%;
-    --primary: 222.2 47.4% 11.2%;
-    --primary-foreground: 210 40% 98%;
-    --secondary: 210 40% 96.1%;
-    --secondary-foreground: 222.2 47.4% 11.2%;
-    --muted: 210 40% 96.1%;
-    --muted-foreground: 215.4 16.3% 46.9%;
-    --accent: 210 40% 96.1%;
-    --accent-foreground: 222.2 47.4% 11.2%;
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 210 40% 98%;
-    --border: 214.3 31.8% 91.4%;
-    --input: 214.3 31.8% 91.4%;
-    --ring: 222.2 84% 4.9%;
-    --radius: 0.625rem;
-    --sidebar: 0 0% 98%;
-    --sidebar-foreground: 222.2 84% 4.9%;
-    --sidebar-primary: 222.2 47.4% 11.2%;
-    --sidebar-primary-foreground: 210 40% 98%;
-    --sidebar-accent: 210 40% 96.1%;
-    --sidebar-accent-foreground: 222.2 47.4% 11.2%;
-    --sidebar-border: 214.3 31.8% 91.4%;
-    --sidebar-ring: 222.2 84% 4.9%;
-    --chart-1: 221 83% 53%;
-    --chart-2: 173 80% 40%;
-    --chart-3: 230 76% 48%;
-    --chart-4: 38 92% 50%;
-    --chart-5: 25 95% 53%;
-    --annotation-accent: 207 81% 46%;
-    --annotation-row-active-bg: 210 40% 98%;
-    --annotation-row-selected-bg: 210 40% 94%;
-    --annotation-danger: 0 72% 50%;
-    --annotation-warning: 36 95% 48%;
-    --annotation-success: 142 72% 32%;
-  }
+/*
+ * Unlayered scoped design tokens on `#rosview-root` / `#rosview-root.dark`.
+ *
+ * Intentionally outside `@layer base`: unlayered rules from host or sibling
+ * packages (e.g. `:root` / `.dark` emitted by `@ioai/lerobot-studio`) would
+ * otherwise outrank layered `#rosview-root` rules regardless of ID specificity.
+ * Keeping these unlayered at specificity (1,0,0) / (1,1,0) guarantees that
+ * `#rosview-root` owns its own neutral light/dark palette cleanly while host
+ * inline `style` (`themeTokens` prop) still wins on top.
+ */
+#rosview-root {
+  color-scheme: light;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --radius: 0.625rem;
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.61 0.2 255);
+  --chart-2: oklch(0.67 0.18 45);
+  --chart-3: oklch(0.62 0.17 145);
+  --chart-4: oklch(0.62 0.2 300);
+  --chart-5: oklch(0.6 0.22 20);
+  --annotation-accent: hsl(207 81% 46%);
+  --annotation-row-active-bg: hsl(210 40% 98%);
+  --annotation-row-selected-bg: hsl(210 40% 94%);
+  --annotation-danger: hsl(0 72% 50%);
+  --annotation-warning: hsl(36 95% 48%);
+  --annotation-success: hsl(142 72% 32%);
+}
 
-  #rosview-root.dark {
-    --background: 222.2 84% 4.9%;
-    --foreground: 210 40% 98%;
-    --card: 222.2 84% 4.9%;
-    --card-foreground: 210 40% 98%;
-    --popover: 222.2 84% 4.9%;
-    --popover-foreground: 210 40% 98%;
-    --primary: 210 40% 98%;
-    --primary-foreground: 222.2 47.4% 11.2%;
-    --secondary: 217.2 32.6% 17.5%;
-    --secondary-foreground: 210 40% 98%;
-    --muted: 217.2 32.6% 17.5%;
-    --muted-foreground: 215 20.2% 65.1%;
-    --accent: 217.2 32.6% 17.5%;
-    --accent-foreground: 210 40% 98%;
-    --destructive: 0 62.8% 30.6%;
-    --destructive-foreground: 210 40% 98%;
-    --border: 217.2 32.6% 17.5%;
-    --input: 217.2 32.6% 17.5%;
-    --ring: 212.7 26.8% 83.9%;
-    --radius: 0.625rem;
-    --sidebar: 222.2 84% 4.9%;
-    --sidebar-foreground: 210 40% 98%;
-    --sidebar-primary: 217.2 91% 60%;
-    --sidebar-primary-foreground: 210 40% 98%;
-    --sidebar-accent: 217.2 32.6% 17.5%;
-    --sidebar-accent-foreground: 210 40% 98%;
-    --sidebar-border: 217.2 32.6% 17.5%;
-    --sidebar-ring: 212.7 26.8% 83.9%;
-    --chart-1: 217 91% 60%;
-    --chart-2: 173 58% 39%;
-    --chart-3: 230 57% 58%;
-    --chart-4: 38 92% 50%;
-    --chart-5: 25 95% 53%;
-    --annotation-accent: 207 81% 64%;
-    --annotation-row-active-bg: 217.2 32.6% 20%;
-    --annotation-row-selected-bg: 217.2 32.6% 24%;
-    --annotation-danger: 0 72% 62%;
-    --annotation-warning: 38 92% 58%;
-    --annotation-success: 142 69% 45%;
-  }
+#rosview-root.dark {
+  color-scheme: dark;
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --radius: 0.625rem;
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.488 0.243 264.376);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
+  --chart-1: oklch(0.72 0.17 255);
+  --chart-2: oklch(0.76 0.16 45);
+  --chart-3: oklch(0.74 0.15 145);
+  --chart-4: oklch(0.73 0.17 300);
+  --chart-5: oklch(0.72 0.19 20);
+  --annotation-accent: hsl(207 81% 64%);
+  --annotation-row-active-bg: oklch(0.24 0 0);
+  --annotation-row-selected-bg: oklch(0.28 0 0);
+  --annotation-danger: hsl(0 72% 62%);
+  --annotation-warning: hsl(38 92% 58%);
+  --annotation-success: hsl(142 69% 45%);
 }
 
 @layer base {
@@ -400,12 +411,38 @@
   height: 100%;
 }
 
+/* Subtle themed scrollbars inside #rosview-root */
+#rosview-root * {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklch, var(--muted-foreground) 32%, transparent) transparent;
+}
+
+#rosview-root ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+#rosview-root ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+#rosview-root ::-webkit-scrollbar-thumb {
+  background-color: color-mix(in oklch, var(--muted-foreground) 30%, transparent);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+#rosview-root ::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in oklch, var(--muted-foreground) 50%, transparent);
+}
+
 /* Raw messages object viewer: align palette with shadcn tokens */
 #rosview-root .raw-messages-objview {
   --bigobjview-fontsize: 10px;
-  --bigobjview-color: hsl(var(--foreground));
-  --bigobjview-bg-color: hsl(var(--background));
-  --bigobjview-change-color: hsl(var(--destructive));
+  --bigobjview-color: var(--foreground);
+  --bigobjview-bg-color: var(--background);
+  --bigobjview-change-color: var(--destructive);
   --bigobjview-type-boolean-color: hsl(217 91% 55%);
   --bigobjview-type-number-color: hsl(0 72% 51%);
   --bigobjview-type-bigint-color: hsl(0 72% 51%);
@@ -418,10 +455,10 @@
   --bigobjview-type-function-color: hsl(217 91% 55%);
   --bigobjview-type-object-regexp-color: hsl(0 72% 51%);
   --bigobjview-type-object-date-color: hsl(217 91% 55%);
-  --bigobjview-type-object-error-color: hsl(var(--destructive));
-  --bigobjview-action-btn: hsl(var(--muted));
+  --bigobjview-type-object-error-color: var(--destructive);
+  --bigobjview-action-btn: var(--muted);
   --bigobjview-action-success: hsl(142 76% 36%);
-  --bigobjview-action-error: hsl(var(--destructive));
+  --bigobjview-action-error: var(--destructive);
 }
 
 #rosview-root.dark .raw-messages-objview {
@@ -430,64 +467,59 @@
 
 /*
  * ROSView Dockview chrome (tab strip + group header).
- * Layered on Dockview built-in `dockview-theme-light|dark` via `rosDockviewTheme` className.
+ * Layered on Dockview built-in `dockview-theme-light|dark` via `rosDockviewTheme` className,
+ * derived directly from `#rosview-root` tokens to stay visually unified with `@ioai/lerobot-studio`.
  */
-#rosview-root .dockview-theme-light.ros-dockview-theme-light {
-  --dv-tabs-and-actions-container-height: 35px;
-  --dv-tabs-and-actions-container-font-size: 13px;
-  --dv-group-view-background-color: #fafafa;
-  --dv-background-color: #fafafa;
-  --dv-tabs-and-actions-container-background-color: #e8e8e8;
-  --dv-activegroup-visiblepanel-tab-background-color: #ffffff;
-  --dv-activegroup-hiddenpanel-tab-background-color: #ececec;
-  --dv-inactivegroup-visiblepanel-tab-background-color: #f0f0f0;
-  --dv-inactivegroup-hiddenpanel-tab-background-color: #e6e6e6;
-  --dv-tab-divider-color: #ffffff;
-  --dv-activegroup-visiblepanel-tab-color: #1a1a1a;
-  --dv-activegroup-hiddenpanel-tab-color: rgba(26, 26, 26, 0.72);
-  --dv-inactivegroup-visiblepanel-tab-color: rgba(26, 26, 26, 0.62);
-  --dv-inactivegroup-hiddenpanel-tab-color: rgba(26, 26, 26, 0.42);
-  --dv-separator-border: rgba(0, 0, 0, 0.12);
-  --dv-paneview-header-border-color: rgba(0, 0, 0, 0.16);
-  --dv-icon-hover-background-color: rgba(0, 0, 0, 0.07);
-  --dv-drag-over-background-color: rgba(33, 150, 243, 0.18);
-  --dv-drag-over-border-color: rgba(33, 150, 243, 0.65);
-}
-
+#rosview-root .dockview-theme-light.ros-dockview-theme-light,
 #rosview-root .dockview-theme-dark.ros-dockview-theme-dark {
   --dv-tabs-and-actions-container-height: 35px;
   --dv-tabs-and-actions-container-font-size: 13px;
-  --dv-group-view-background-color: #1e1e1e;
-  --dv-background-color: #1e1e1e;
-  --dv-tabs-and-actions-container-background-color: #252526;
-  --dv-activegroup-visiblepanel-tab-background-color: #1e1e1e;
-  --dv-activegroup-hiddenpanel-tab-background-color: #2d2d2d;
-  --dv-inactivegroup-visiblepanel-tab-background-color: #252526;
-  --dv-inactivegroup-hiddenpanel-tab-background-color: #2d2d2d;
-  --dv-tab-divider-color: #1e1e1e;
-  --dv-activegroup-visiblepanel-tab-color: #ffffff;
-  --dv-activegroup-hiddenpanel-tab-color: rgba(255, 255, 255, 0.68);
-  --dv-inactivegroup-visiblepanel-tab-color: rgba(255, 255, 255, 0.55);
-  --dv-inactivegroup-hiddenpanel-tab-color: rgba(255, 255, 255, 0.38);
-  --dv-separator-border: rgba(255, 255, 255, 0.12);
-  --dv-paneview-header-border-color: rgba(255, 255, 255, 0.14);
-  --dv-icon-hover-background-color: rgba(255, 255, 255, 0.1);
-  --dv-drag-over-background-color: rgba(33, 150, 243, 0.25);
-  --dv-drag-over-border-color: rgba(33, 150, 243, 0.7);
+  --dv-group-view-background-color: var(--background);
+  --dv-background-color: var(--background);
+  --dv-tabs-and-actions-container-background-color: color-mix(in oklch, var(--muted) 20%, var(--background));
+  --dv-activegroup-visiblepanel-tab-background-color: transparent;
+  --dv-activegroup-hiddenpanel-tab-background-color: color-mix(in oklch, var(--muted) 35%, transparent);
+  --dv-inactivegroup-visiblepanel-tab-background-color: transparent;
+  --dv-inactivegroup-hiddenpanel-tab-background-color: color-mix(in oklch, var(--muted) 25%, transparent);
+  --dv-tab-divider-color: transparent;
+  --dv-activegroup-visiblepanel-tab-color: var(--foreground);
+  --dv-activegroup-hiddenpanel-tab-color: var(--muted-foreground);
+  --dv-inactivegroup-visiblepanel-tab-color: color-mix(in oklch, var(--foreground) 85%, transparent);
+  --dv-inactivegroup-hiddenpanel-tab-color: color-mix(in oklch, var(--muted-foreground) 75%, transparent);
+  --dv-separator-border: var(--border);
+  --dv-paneview-header-border-color: var(--border);
+  --dv-icon-hover-background-color: var(--accent);
+  --dv-floating-box-shadow: none;
+  --dv-floating-border: 1px solid var(--border);
+  --dv-drag-over-background-color: color-mix(in oklch, var(--primary) 16%, transparent);
+  --dv-drag-over-border-color: color-mix(in oklch, var(--primary) 55%, transparent);
 }
 
 #rosview-root .dockview-theme-light.ros-dockview-theme-light .dv-groupview > .dv-tabs-and-actions-container,
 #rosview-root .dockview-theme-dark.ros-dockview-theme-dark .dv-groupview > .dv-tabs-and-actions-container {
-  border-bottom: 1px solid var(--dv-separator-border);
+  background-color: color-mix(in oklch, var(--muted) 20%, transparent);
+  border-bottom: 1px solid var(--border);
 }
 
-/* singleTabMode fullwidth: tab stretches to fill the header.
-   Do not strip padding/border/background — those affect drag ghost visibility. */
+/* Flatten single-tab headers to match @ioai/lerobot-studio while keeping drag support. */
 #rosview-root .dockview-theme-light.ros-dockview-theme-light .dv-groupview > .dv-tabs-and-actions-container .dv-tabs-container > .dv-tab,
 #rosview-root .dockview-theme-dark.ros-dockview-theme-dark .dv-groupview > .dv-tabs-and-actions-container .dv-tabs-container > .dv-tab {
   flex: 1;
   min-width: 0;
   overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+#rosview-root .dockview-theme-light.ros-dockview-theme-light .dv-groupview > .dv-tabs-and-actions-container .dv-void-container,
+#rosview-root .dockview-theme-dark.ros-dockview-theme-dark .dv-groupview > .dv-tabs-and-actions-container .dv-void-container {
+  display: none;
+}
+
+#rosview-root .dv-tab:focus:after,
+#rosview-root .dv-tab:focus-within:after {
+  outline: none !important;
 }
 
 #rosview-root .dockview-theme-light.ros-dockview-theme-light .dv-groupview > .dv-tabs-and-actions-container .ros-dockview-tab-row,

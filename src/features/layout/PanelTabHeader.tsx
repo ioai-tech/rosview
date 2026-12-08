@@ -1,7 +1,6 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import type { IDockviewPanelHeaderProps } from 'dockview';
 import { useIntl } from 'react-intl';
-import { Separator } from '@/shared/ui/separator';
 import { useElementWidth } from '@/shared/hooks/useElementWidth';
 import type { PanelType } from '../panels/framework';
 import {
@@ -117,25 +116,22 @@ export const PanelTabHeader: React.FC<IDockviewPanelHeaderProps> = ({ api, conta
       </div>
 
       {!isWelcome && (
-        <>
-          <Separator orientation="vertical" className="mx-0.5 h-4 shrink-0 self-center" decorative />
-          <div
-            className="flex shrink-0 items-center gap-0.5"
-            data-testid="panel-tab-actions"
-            onPointerDown={(event) => {
-              event.stopPropagation();
-            }}
-          >
-            <PanelTabActions
-              compact={useCompactTabActions}
-              hasSettings={actions?.hasSettings ?? false}
-              onOpenSettings={openSettings}
-              onClose={closePanel}
-              addPanelSubmenus={addPanelSubmenus}
-              formatMessage={formatMessage}
-            />
-          </div>
-        </>
+        <div
+          className="ml-auto flex shrink-0 items-center gap-0.5"
+          data-testid="panel-tab-actions"
+          onPointerDown={(event) => {
+            event.stopPropagation();
+          }}
+        >
+          <PanelTabActions
+            compact={useCompactTabActions}
+            hasSettings={actions?.hasSettings ?? false}
+            onOpenSettings={openSettings}
+            onClose={closePanel}
+            addPanelSubmenus={addPanelSubmenus}
+            formatMessage={formatMessage}
+          />
+        </div>
       )}
 
       <RosViewTabContextMenuPortal anchor={ctx} items={ctxItems} onRequestClose={() => setCtx(null)} />

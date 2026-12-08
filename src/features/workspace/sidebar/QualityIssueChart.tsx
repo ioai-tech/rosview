@@ -361,12 +361,12 @@ export const QualityIssueChart: React.FC<QualityIssueChartProps> = React.memo(fu
                 y2={segment.to.y}
                 stroke={
                   segment.isRollback
-                    ? 'hsl(var(--destructive))'
+                    ? 'var(--destructive)'
                     : segment.isGap
                       ? '#f59e0b'
                       : segment.isAnomaly
                       ? '#f59e0b'
-                      : 'hsl(var(--muted-foreground))'
+                      : 'var(--muted-foreground)'
                 }
                 strokeWidth={segment.isRollback || segment.isAnomaly ? 2.4 : 1.7}
                 strokeLinecap="round"

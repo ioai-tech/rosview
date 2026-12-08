@@ -64,9 +64,9 @@ export const TopicRow: React.FC<TopicRowProps> = ({ topic, isSelected, onSelect 
   return (
     <div
       className={cn(
-        'flex w-full flex-col border-b border-border/50 text-left text-xs transition-colors',
-        'hover:bg-accent/35',
-        isSelected && 'bg-accent/50 text-foreground',
+        'group flex w-full flex-col border-b border-border/40 text-left text-xs transition-colors',
+        'hover:bg-accent/40',
+        isSelected && 'bg-accent/60 text-foreground',
       )}
     >
       <div

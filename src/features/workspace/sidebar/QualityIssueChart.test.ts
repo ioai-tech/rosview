@@ -62,7 +62,7 @@ describe('QualityIssueChart', () => {
     );
 
     expect(html).toContain('Frame interval deviation');
-    expect(html).toContain('hsl(var(--destructive))');
+    expect(html).toContain('var(--destructive)');
   });
 
   it('uses positive interval deviation for gap and jitter evidence', () => {

@@ -2,6 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useIntl } from 'react-intl';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
+import '../Plot/uplot-theme.css';
+import { getRosViewAxisColors, getRosViewRoot } from '../Plot/chartTheme';
+import { useRosViewTheme } from '@/features/viewer/RosViewProvider';
 import { messageBus } from '@/core/pipeline/messageBus';
 import { useSubscriberSeq } from '@/core/pipeline/useMessageBus';
 import { scheduleFrame } from '@/shared/utils/rafScheduler';
@@ -209,6 +212,7 @@ export const JointStatePlotComponent: React.FC<JointStatePlotComponentProps> = (
   maxPointsPerJoint,
 }) => {
   const { formatMessage } = useIntl();
+  const { resolvedTheme } = useRosViewTheme();
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const uplotRef = useRef<uPlot | null>(null);
   const accRef = useRef<Accumulator>(makeAccumulator());
@@ -284,6 +288,10 @@ export const JointStatePlotComponent: React.FC<JointStatePlotComponentProps> = (
     const container = chartContainerRef.current;
     if (!container || jointNames.length === 0) return;
 
+    const { axisStroke, gridStroke, tickStroke } = getRosViewAxisColors(
+      getRosViewRoot(container),
+      resolvedTheme === 'dark',
+    );
     const opts: uPlot.Options = {
       title: '',
       id: panelId,
@@ -300,8 +308,18 @@ export const JointStatePlotComponent: React.FC<JointStatePlotComponentProps> = (
         })),
       ],
       axes: [
-        { grid: { show: true }, stroke: '#888', font: '10px sans-serif' },
-        { grid: { show: true }, stroke: '#888', font: '10px sans-serif' },
+        {
+          grid: { show: true, stroke: gridStroke, width: 1 },
+          ticks: { show: true, stroke: tickStroke, width: 1 },
+          stroke: axisStroke,
+          font: '10px ui-sans-serif, system-ui, sans-serif',
+        },
+        {
+          grid: { show: true, stroke: gridStroke, width: 1 },
+          ticks: { show: true, stroke: tickStroke, width: 1 },
+          stroke: axisStroke,
+          font: '10px ui-sans-serif, system-ui, sans-serif',
+        },
       ],
       cursor: { drag: { setScale: true } },
       legend: { show: false },
@@ -336,8 +354,8 @@ export const JointStatePlotComponent: React.FC<JointStatePlotComponentProps> = (
       u.destroy();
       uplotRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- rebuild when locale/time label changes
-  }, [panelId, topologyVersion, formatMessage]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- rebuild when locale/time label or theme changes
+  }, [panelId, topologyVersion, formatMessage, resolvedTheme]);
 
   useEffect(() => {
     const u = uplotRef.current;
@@ -350,5 +368,5 @@ export const JointStatePlotComponent: React.FC<JointStatePlotComponentProps> = (
     u.redraw();
   }, [selectedJoints]);
 
-  return <div ref={chartContainerRef} className="flex-1 min-h-0 w-full overflow-hidden" />;
+  return <div ref={chartContainerRef} className="plot-uplot flex-1 min-h-0 w-full overflow-hidden" />;
 };

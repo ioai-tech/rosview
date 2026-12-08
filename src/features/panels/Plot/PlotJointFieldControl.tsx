@@ -31,8 +31,10 @@ interface PlotJointFieldControlProps {
 }
 
 function tabClassName(active: boolean): string {
-  return `shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] capitalize ${
-    active ? 'bg-primary/15 text-primary' : 'text-muted-foreground hover:bg-accent'
+  return `shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] capitalize transition-colors ${
+    active
+      ? 'bg-primary/15 font-medium text-foreground ring-1 ring-inset ring-primary/35'
+      : 'text-muted-foreground hover:bg-accent hover:text-foreground'
   }`;
 }
 
@@ -118,7 +120,7 @@ export function PlotJointFieldControl({
               data-testid="plot-field-menu"
               aria-label={`${menuLabel}: ${activeLabels.join(', ')}`}
               title={activeLabels.join(', ')}
-              className="flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded bg-primary/15 px-1.5 py-0.5 text-[10px] capitalize text-primary hover:bg-primary/25"
+              className="flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium capitalize text-foreground ring-1 ring-inset ring-primary/35 hover:bg-primary/25"
             >
               <span>{activeLabels[0]}</span>
               {activeLabels.length > 1 && <span className="opacity-70">+{activeLabels.length - 1}</span>}

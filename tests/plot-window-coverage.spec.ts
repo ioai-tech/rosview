@@ -86,13 +86,13 @@ test.afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('remote plots show their whole window after a quarter of the file, and fill in from there', async ({ page }) => {
+test('remote plots show the full recording range after a quarter of the file, and fill in from there', async ({ page }) => {
   await fetch(`${origin}/__budget?bytes=${Math.round(fileSize * SHARES[0])}`, { method: 'PUT' });
   await page.goto(`/?url=${encodeURIComponent(`${origin}/robot.mcap`)}`);
   await waitForRosviewReady(page);
-  // The auto layout's plots (two JointState topics and the Imu) read remote windows.
+  // The auto layout's plots (two JointState topics and the Imu) stream the full recording range.
   await expect.poll(() => page.getByTestId('plot-chart').count(), { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
-  await expect(page.getByTestId('plot-window-hint')).toHaveCount(await page.getByTestId('plot-chart').count());
+  await expect(page.getByTestId('plot-window-hint')).toHaveCount(0);
 
   const stages: PlotData[][] = [];
   for (const share of SHARES) stages.push(await deliverAndSettle(page, Math.round(fileSize * share)));

@@ -219,7 +219,7 @@ const JointStatePanelWrapper: React.FC<JointStatePanelProps> = ({
   return (
     <div className="flex flex-col h-full bg-background overflow-hidden">
       {/* Header bar */}
-      <div className="flex shrink-0 items-center gap-1.5 border-b border-border bg-muted px-1.5 py-0.5 min-w-0">
+      <div className="flex shrink-0 items-center gap-1.5 border-b border-border bg-muted/20 px-2 py-1 min-w-0">
         {/* Left: Topic picker */}
         <div className="min-w-0 flex-1 max-w-[200px]">
           <TopicQuickPicker
