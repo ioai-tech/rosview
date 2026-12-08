@@ -145,6 +145,62 @@ describe('usePlotPanelData after a failed read (m-3)', () => {
     expect(result?.error).toBeNull();
   });
 
+  it('reads every chunk for <=60s remote recordings and samples <=40 chunks for >60s remote recordings', async () => {
+    const shortEnd = { sec: 12, nsec: 0 };
+    const shortStream = vi.fn(async function* () {
+      yield [];
+    });
+    const shortPlayer = {
+      getReadBoundaries: vi.fn(async () => Array.from({ length: 60 }, (_, i) => ({ sec: 0, nsec: i * 200_000_000 }))),
+      streamMessagesInTimeRange: shortStream,
+      getCurrentTime: () => start,
+    } as unknown as Player;
+
+    function ShortRemoteProbe() {
+      result = usePlotPanelData({
+        player: shortPlayer,
+        config,
+        activeTopics: topics,
+        hasPlotPaths: true,
+        startTime: start,
+        endTime: shortEnd,
+        spreadFocus: true,
+      });
+      return null;
+    }
+
+    await act(async () => root.render(<ShortRemoteProbe />));
+    await settle();
+    expect(shortStream).toHaveBeenCalledTimes(60);
+
+    const longEnd = { sec: 150, nsec: 0 };
+    const longStream = vi.fn(async function* () {
+      yield [];
+    });
+    const longPlayer = {
+      getReadBoundaries: vi.fn(async () => Array.from({ length: 120 }, (_, i) => ({ sec: i, nsec: 0 }))),
+      streamMessagesInTimeRange: longStream,
+      getCurrentTime: () => start,
+    } as unknown as Player;
+
+    function LongRemoteProbe() {
+      result = usePlotPanelData({
+        player: longPlayer,
+        config,
+        activeTopics: topics,
+        hasPlotPaths: true,
+        startTime: start,
+        endTime: longEnd,
+        spreadFocus: true,
+      });
+      return null;
+    }
+
+    await act(async () => root.render(<LongRemoteProbe />));
+    await settle();
+    expect(longStream).toHaveBeenCalledTimes(40);
+  });
+
   it('ignores non-DOMException AbortError rejections when a range read is aborted', async () => {
     const getMessagesInTimeRange = vi.fn(async () => {
       const err = new Error('Aborted');

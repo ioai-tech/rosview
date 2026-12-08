@@ -94,11 +94,11 @@ export const PlotSeriesFilterDropdown: React.FC<PlotSeriesFilterDropdownProps> =
             { id: 'panels.plot.legend.visibleCount' },
             { visible: visibleCount, total: entries.length },
           )}
-          className="h-6 shrink-0 gap-1 px-2 text-xs font-normal text-foreground hover:bg-muted/60"
+          className="h-6 shrink-0 gap-1 px-1.5 text-xs font-normal text-foreground hover:bg-muted/60 @min-[260px]/plottoolbar:px-2"
         >
           <ListFilter className="h-3 w-3 shrink-0" aria-hidden />
-          <span className="max-w-[72px] truncate tabular-nums">{summary}</span>
-          <ChevronDown className="h-3 w-3 shrink-0 opacity-60" aria-hidden />
+          <span className="hidden max-w-[72px] truncate tabular-nums @min-[260px]/plottoolbar:inline">{summary}</span>
+          <ChevronDown className="hidden h-3 w-3 shrink-0 opacity-60 @min-[260px]/plottoolbar:inline" aria-hidden />
         </Button>
       </PopoverTrigger>
       <PopoverContent

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { timeToSec } from '@/core/analysis/timeSeries';
 import type { Player, ReadErrorKind } from '@/core/types/player';
 import { readErrorKind } from '@/core/players/readErrorKind';
 import { useReadRetry } from '@/features/panels/common/useReadRetry';
@@ -20,10 +21,14 @@ const MIN_DATASET_FLUSH_MS = 150;
 /** Coarser chart rebuild interval while playing so Plot updates never jank multi-camera video. */
 const MIN_PLAYING_DATASET_FLUSH_MS = 400;
 /**
+ * Remote recordings longer than this duration (seconds) sample evenly-spaced single chunks
+ * across `[startTime, endTime]` instead of downloading 100% of interleaved multi-camera chunks.
+ * Shorter recordings (`<= 60s`) read 100% of chunks at full fidelity.
+ */
+const REMOTE_SAMPLE_DURATION_THRESHOLD_SEC = 60;
+/**
  * Maximum number of evenly-spaced single chunks sampled across `[startTime, endTime]`
- * for remote range-backed recordings (`spreadFocus`). Short recordings (<= 40 chunks)
- * read 100% of their chunks; long interleaved multi-camera recordings stay bandwidth-bounded
- * while still displaying the full recording timeline.
+ * for long remote range-backed recordings (`spreadFocus` with duration > 60 s).
  */
 const MAX_REMOTE_SAMPLE_PIECES = 40;
 
@@ -180,6 +185,8 @@ export function usePlotPanelData({
       }, delayMs);
     };
 
+    const durationSec = timeToSec(endTime) - timeToSec(startTime);
+
     void readPlotRangeIncremental({
       player,
       start: startTime,
@@ -189,11 +196,11 @@ export function usePlotPanelData({
       onProgress,
       maxMessages,
       // Remote range-backed recordings stream the full timeline coarse-to-fine around the playhead,
-      // sampling evenly-spaced chunks when the recording has many interleaved chunks.
+      // sampling evenly-spaced chunks when the recording is longer than 60 s.
       focus: spreadFocus
         ? (player.getCurrentTime?.() ?? useMessagePipelineStore.getState().playerState.activeData?.currentTime ?? startTime)
         : undefined,
-      maxPieces: spreadFocus ? MAX_REMOTE_SAMPLE_PIECES : undefined,
+      maxPieces: spreadFocus && durationSec > REMOTE_SAMPLE_DURATION_THRESHOLD_SEC ? MAX_REMOTE_SAMPLE_PIECES : undefined,
       onBatch: ({ messages }) => {
         accumulator.append(messages);
         scheduleDatasetFlush();

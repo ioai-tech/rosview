@@ -261,11 +261,11 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
       {/* Compact header matching @ioai/lerobot-studio: Topic selector followed immediately by Series filter & Settings. */}
       <div
         ref={toolbarRef}
-        className="@container/plottoolbar flex shrink-0 items-center gap-1.5 overflow-hidden border-b border-border bg-muted/20 px-2.5 py-1"
+        className="@container/plottoolbar flex shrink-0 items-center gap-1 overflow-hidden border-b border-border bg-muted/20 px-1.5 py-1 @min-[260px]/plottoolbar:gap-1.5 @min-[260px]/plottoolbar:px-2.5"
         data-testid="plot-toolbar"
       >
         <div
-          className={`${showJointStateFields ? 'min-w-[max(1.5rem,min(7.5rem,100%_-_12rem))]' : 'min-w-[6rem]'} flex-1 max-w-[220px]`}
+          className={`${showJointStateFields ? 'min-w-[max(1.5rem,min(7.5rem,100%_-_12rem))]' : 'min-w-[3rem]'} flex-1 max-w-[220px]`}
         >
           <TopicQuickPicker
             value={primary?.topic ?? ''}
@@ -302,7 +302,7 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
         <div className="ml-auto flex min-w-0 items-center gap-1.5">
           {status && (
             <span
-              className="min-w-0 truncate whitespace-nowrap text-[10px] text-muted-foreground"
+              className="hidden min-w-0 truncate whitespace-nowrap text-[10px] text-muted-foreground @min-[300px]/plottoolbar:inline"
               data-testid="plot-status"
               title={status}
             >
