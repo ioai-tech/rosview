@@ -62,7 +62,7 @@ jobs:
       # NODE_AUTH_TOKEN here — classic publish tokens are deprecated.
       # Publish 1.8.x maintenance releases under the `v1` dist-tag so `latest` stays on 2.x.
       - name: Publish
-        run: npm publish --access public --ignore-scripts --tag v1
+        run: npm publish --access public --ignore-scripts --tag legacy-v1
 
   github-release:
     name: Create GitHub Release
