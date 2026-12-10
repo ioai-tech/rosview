@@ -59,6 +59,7 @@ export class McapIndexedIterableSource implements IIterableSource {
     }
 
     const topics: TopicInfo[] = [];
+    const topicsByName = new Map<string, TopicInfo>();
     const datatypes: RosDatatypes = {};
     const publishersByTopic: Record<string, string[]> = {};
     const topicStats: Record<string, TopicStats> = {};
@@ -98,10 +99,17 @@ export class McapIndexedIterableSource implements IIterableSource {
         channel.schemaId === 0
           ? "unknown"
           : this._reader.schemasById.get(channel.schemaId)?.name ?? "unknown";
-      topics.push({
-        name: channel.topic,
-        type: schemaName,
-      });
+      const existing = topicsByName.get(channel.topic);
+      if (!existing) {
+        const entry: TopicInfo = {
+          name: channel.topic,
+          type: schemaName,
+        };
+        topicsByName.set(channel.topic, entry);
+        topics.push(entry);
+      } else if (existing.type === "unknown" && schemaName !== "unknown") {
+        existing.type = schemaName;
+      }
 
       if (!publishersByTopic[channel.topic]) {
         publishersByTopic[channel.topic] = [];

@@ -50,6 +50,7 @@ export class TopicAdapterIterableSource implements IIterableSource {
     });
 
     const topics: TopicInfo[] = [...init.topics];
+    const existingTopicNames = new Set(init.topics.map((t) => t.name));
     const problems = [...init.problems];
     let datatypes = init.datatypes;
     for (const sample of samples) {
@@ -72,7 +73,10 @@ export class TopicAdapterIterableSource implements IIterableSource {
       for (const derived of plan.derived) {
         derivedByName.set(derived.name, derived);
         this._sourceOf.set(derived.name, sample.topic);
-        topics.push({ name: derived.name, type: derived.type });
+        if (!existingTopicNames.has(derived.name)) {
+          existingTopicNames.add(derived.name);
+          topics.push({ name: derived.name, type: derived.type });
+        }
         init.topicStats[derived.name] = { ...init.topicStats[sample.topic] };
         init.publishersByTopic[derived.name] = init.publishersByTopic[sample.topic] ?? [];
       }

@@ -522,3 +522,57 @@ describe('McapIndexedIterableSource read boundaries', () => {
     expect(await source.getReadBoundaries({ start: { sec: 2, nsec: 0 }, end: { sec: 1, nsec: 0 }, topics: ['/joints'] })).toBeUndefined();
   });
 });
+
+describe('McapIndexedIterableSource topic deduplication', () => {
+  it('deduplicates multiple channels sharing the same topic while merging publishers, schema, and stats', async () => {
+    const encoder = new TextEncoder();
+    const reader = {
+      chunkIndexes: [
+        {
+          messageStartTime: 1_000_000_000n,
+          messageEndTime: 3_000_000_000n,
+          messageIndexOffsets: new Map<number, bigint>([
+            [1, 0n],
+            [2, 10n],
+            [3, 20n],
+            [4, 30n],
+            [5, 40n],
+          ]),
+        },
+      ],
+      statistics: {
+        channelMessageCounts: new Map<number, bigint>([
+          [1, 10n],
+          [2, 15n],
+          [3, 1n],
+          [4, 2n],
+          [5, 5n],
+        ]),
+      },
+      channelsById: new Map([
+        [1, { id: 1, topic: '/tf', schemaId: 1, messageEncoding: 'cdr', metadata: new Map([['publisher', 'pub_a']]) }],
+        [2, { id: 2, topic: '/tf', schemaId: 1, messageEncoding: 'cdr', metadata: new Map([['publisher', 'pub_b']]) }],
+        [3, { id: 3, topic: '/robot_description', schemaId: 0, messageEncoding: 'cdr', metadata: new Map<string, string>() }],
+        [4, { id: 4, topic: '/robot_description', schemaId: 2, messageEncoding: 'cdr', metadata: new Map<string, string>() }],
+        [5, { id: 5, topic: '/left_arm', schemaId: 2, messageEncoding: 'cdr', metadata: new Map<string, string>() }],
+      ]),
+      schemasById: new Map([
+        [1, { id: 1, name: 'tf2_msgs/msg/TFMessage', encoding: 'ros2msg', data: encoder.encode('string data\n') }],
+        [2, { id: 2, name: 'std_msgs/msg/String', encoding: 'ros2msg', data: encoder.encode('string data\n') }],
+      ]),
+      readMessages: async function* () {},
+    };
+
+    const source = new McapIndexedIterableSource(reader as never);
+    const init = await source.initialize();
+
+    expect(init.topics.map((t) => [t.name, t.type])).toEqual([
+      ['/tf', 'tf2_msgs/msg/TFMessage'],
+      ['/robot_description', 'std_msgs/msg/String'],
+      ['/left_arm', 'std_msgs/msg/String'],
+    ]);
+    expect(init.publishersByTopic['/tf']).toEqual(['pub_a', 'pub_b']);
+    expect(init.topicStats['/tf']?.messageCount).toBe(25);
+    expect(init.topicStats['/robot_description']?.messageCount).toBe(3);
+  });
+});
