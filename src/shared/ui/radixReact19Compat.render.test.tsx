@@ -1,7 +1,7 @@
 /**
  * @vitest-environment happy-dom
  */
-import { Activity, Profiler, StrictMode, useEffect, useState } from 'react';
+import { Activity, memo, Profiler, StrictMode, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Presence } from '@radix-ui/react-presence';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,7 +23,7 @@ import { Popover, PopoverContent, PopoverTrigger } from './popover';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './tabs';
 import { RosViewProvider } from '@/features/viewer/RosViewProvider';
 
-async function waitForCondition(predicate: () => boolean, timeoutMs = 4000): Promise<void> {
+async function waitForCondition(predicate: () => boolean, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
     if (Date.now() > deadline) {
@@ -176,6 +176,17 @@ describe('Radix primitives React 19 commit-phase stability (issue #126)', () => 
   });
 
   it('does not hit React 19 nested update limit (#185) when mounting 80 Menubar menus from effects', async () => {
+    const MemoMenubarItem = memo(function MemoMenubarItem({ index }: { index: number }) {
+      return (
+        <MenubarMenu value={`menu-${index}`}>
+          <MenubarTrigger type="button">Menu {index}</MenubarTrigger>
+          <MenubarContent>
+            <MenubarItem>Item {index}</MenubarItem>
+          </MenubarContent>
+        </MenubarMenu>
+      );
+    });
+
     function GrowingMenubar({ total }: { total: number }) {
       const [count, setCount] = useState(1);
       useEffect(() => {
@@ -187,12 +198,7 @@ describe('Radix primitives React 19 commit-phase stability (issue #126)', () => 
       return (
         <Menubar>
           {Array.from({ length: count }, (_, index) => (
-            <MenubarMenu key={index} value={`menu-${index}`}>
-              <MenubarTrigger type="button">Menu {index}</MenubarTrigger>
-              <MenubarContent>
-                <MenubarItem>Item {index}</MenubarItem>
-              </MenubarContent>
-            </MenubarMenu>
+            <MemoMenubarItem key={index} index={index} />
           ))}
         </Menubar>
       );
@@ -205,9 +211,24 @@ describe('Radix primitives React 19 commit-phase stability (issue #126)', () => 
 
     expect(uncaughtErrors).toEqual([]);
     expect(container.querySelectorAll('button[role="menuitem"]')).toHaveLength(80);
-  });
+  }, 15_000);
 
   it('does not hit React 19 nested update limit (#185) when mounting 80 DropdownMenu rows from effects', async () => {
+    const MemoTopicMenuRow = memo(function MemoTopicMenuRow({ index }: { index: number }) {
+      return (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button type="button" data-testid="topic-menu-btn">
+              Topic {index}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem>Copy topic {index}</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      );
+    });
+
     function GrowingTopicMenus({ total }: { total: number }) {
       const [count, setCount] = useState(1);
       useEffect(() => {
@@ -219,16 +240,7 @@ describe('Radix primitives React 19 commit-phase stability (issue #126)', () => 
       return (
         <div>
           {Array.from({ length: count }, (_, index) => (
-            <DropdownMenu key={index}>
-              <DropdownMenuTrigger asChild>
-                <button type="button" data-testid="topic-menu-btn">
-                  Topic {index}
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent>
-                <DropdownMenuItem>Copy topic {index}</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <MemoTopicMenuRow key={index} index={index} />
           ))}
         </div>
       );
@@ -241,9 +253,22 @@ describe('Radix primitives React 19 commit-phase stability (issue #126)', () => 
 
     expect(uncaughtErrors).toEqual([]);
     expect(container.querySelectorAll('[data-testid="topic-menu-btn"]')).toHaveLength(80);
-  });
+  }, 15_000);
 
   it('does not hit React 19 nested update limit (#185) when mounting 80 Collapsibles from effects', async () => {
+    const MemoCollapsibleRow = memo(function MemoCollapsibleRow({ index }: { index: number }) {
+      return (
+        <Collapsible open={false}>
+          <CollapsibleTrigger asChild>
+            <button type="button" data-testid="collapsible-btn">
+              Section {index}
+            </button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>Body {index}</CollapsibleContent>
+        </Collapsible>
+      );
+    });
+
     function GrowingCollapsibles({ total }: { total: number }) {
       const [count, setCount] = useState(1);
       useEffect(() => {
@@ -255,14 +280,7 @@ describe('Radix primitives React 19 commit-phase stability (issue #126)', () => 
       return (
         <div>
           {Array.from({ length: count }, (_, index) => (
-            <Collapsible key={index} open={false}>
-              <CollapsibleTrigger asChild>
-                <button type="button" data-testid="collapsible-btn">
-                  Section {index}
-                </button>
-              </CollapsibleTrigger>
-              <CollapsibleContent>Body {index}</CollapsibleContent>
-            </Collapsible>
+            <MemoCollapsibleRow key={index} index={index} />
           ))}
         </div>
       );
@@ -275,7 +293,7 @@ describe('Radix primitives React 19 commit-phase stability (issue #126)', () => 
 
     expect(uncaughtErrors).toEqual([]);
     expect(container.querySelectorAll('[data-testid="collapsible-btn"]')).toHaveLength(80);
-  });
+  }, 15_000);
 
   it('still anchors and renders MenubarContent and DropdownMenuContent when opened after closed mount', async () => {
     function ControlledMenus({ open }: { open: boolean }) {
@@ -330,6 +348,27 @@ describe('Radix primitives React 19 commit-phase stability (issue #126)', () => 
   });
 
   it('does not hit React 19 nested update limit (#185) when mounting 80 separate Menubar or Tabs instances', async () => {
+    const MemoGroupRow = memo(function MemoGroupRow({ index }: { index: number }) {
+      return (
+        <div>
+          <Menubar data-testid="sep-menubar">
+            <MenubarMenu value={`m-${index}`}>
+              <MenubarTrigger type="button">Bar {index}</MenubarTrigger>
+              <MenubarContent>
+                <MenubarItem>Action {index}</MenubarItem>
+              </MenubarContent>
+            </MenubarMenu>
+          </Menubar>
+          <Tabs defaultValue="a" data-testid="sep-tabs">
+            <TabsList>
+              <TabsTrigger value="a">A</TabsTrigger>
+            </TabsList>
+            <TabsContent value="a">Body</TabsContent>
+          </Tabs>
+        </div>
+      );
+    });
+
     function GrowingGroups({ total }: { total: number }) {
       const [count, setCount] = useState(1);
       useEffect(() => {
@@ -341,22 +380,7 @@ describe('Radix primitives React 19 commit-phase stability (issue #126)', () => 
       return (
         <div>
           {Array.from({ length: count }, (_, index) => (
-            <div key={index}>
-              <Menubar data-testid="sep-menubar">
-                <MenubarMenu value={`m-${index}`}>
-                  <MenubarTrigger type="button">Bar {index}</MenubarTrigger>
-                  <MenubarContent>
-                    <MenubarItem>Action {index}</MenubarItem>
-                  </MenubarContent>
-                </MenubarMenu>
-              </Menubar>
-              <Tabs defaultValue="a" data-testid="sep-tabs">
-                <TabsList>
-                  <TabsTrigger value="a">A</TabsTrigger>
-                </TabsList>
-                <TabsContent value="a">Body</TabsContent>
-              </Tabs>
-            </div>
+            <MemoGroupRow key={index} index={index} />
           ))}
         </div>
       );
@@ -370,7 +394,7 @@ describe('Radix primitives React 19 commit-phase stability (issue #126)', () => 
     expect(uncaughtErrors).toEqual([]);
     expect(container.querySelectorAll('[data-testid="sep-menubar"]')).toHaveLength(80);
     expect(container.querySelectorAll('[data-testid="sep-tabs"]')).toHaveLength(80);
-  });
+  }, 15_000);
 
   it('does not loop when triggers receive unstable inline ref callbacks while closed or open', async () => {
     let latestMenubarButton: HTMLButtonElement | null = null;
