@@ -110,8 +110,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const topicLabels = useTopicLabels();
   const filteredTopics = useMemo(() => {
-    if (!searchQuery.trim()) return topics;
-    const lowerQ = searchQuery.toLowerCase();
+    const lowerQ = searchQuery.trim().toLowerCase();
+    if (!lowerQ) return topics;
     return topics.filter(
       (t: TopicInfo) =>
         t.name.toLowerCase().includes(lowerQ) ||

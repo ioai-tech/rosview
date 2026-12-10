@@ -107,7 +107,10 @@ export class RosDb3IterableSource implements IIterableSource {
       datatypes[key] = val;
     }
 
+    const seenTopicNames = new Set<string>();
     for (const topicDef of topicDefs) {
+      if (seenTopicNames.has(topicDef.name)) continue;
+      seenTopicNames.add(topicDef.name);
       const numMessages = messageCounts.get(topicDef.name) ?? 0;
       const [topicStart, topicEnd] = timeRangeByTopic.get(topicDef.name) ?? [];
       const { durationSec, frequency } = computeTopicMetrics(numMessages, topicStart, topicEnd);
