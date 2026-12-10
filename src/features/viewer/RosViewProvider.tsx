@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { IntlProvider } from 'react-intl';
 import { getRosViewMessages, type RosViewLocale, type RosViewMessageOverrides } from '@/shared/intl/loadRosViewMessages';
 import { Toaster } from '@/shared/ui/sonner';
@@ -56,9 +56,9 @@ export const RosViewProvider: React.FC<RosViewProviderProps> = ({
   children,
 }) => {
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() => resolveTheme(theme));
-  const [rootEl, setRootEl] = useState<HTMLDivElement | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
 
-  useThemeTokens(rootEl, themeTokens, resolvedTheme);
+  useThemeTokens(rootRef, themeTokens, resolvedTheme);
 
   useEffect(() => {
     if (theme !== 'system') {
@@ -97,7 +97,7 @@ export const RosViewProvider: React.FC<RosViewProviderProps> = ({
   return (
     <RosViewThemeContext.Provider value={contextValue}>
       <div
-        ref={setRootEl}
+        ref={rootRef}
         id="rosview-root"
         data-language={language}
         data-theme={resolvedTheme}

@@ -142,10 +142,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       initialSidebarTab === 'settings' ||
       extensionTabs.some((tab) => tab.id === initialSidebarTab);
     if (isValid) {
-      setActiveTab(initialSidebarTab);
+      if (initialSidebarTab !== activeTab) {
+        setActiveTab(initialSidebarTab);
+      }
       initialSidebarTabAppliedRef.current = true;
     }
-  }, [extensionTabs, initialSidebarTab, setActiveTab, showDatasetsTab]);
+  }, [activeTab, extensionTabs, initialSidebarTab, setActiveTab, showDatasetsTab]);
 
   useEffect(() => {
     const tabId: string = activeTab;

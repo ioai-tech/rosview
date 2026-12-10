@@ -50,6 +50,8 @@ const errors = [];
 const threeExternalFiles = [];
 const reactExternalFiles = [];
 const reactDomExternalFiles = [];
+/** @type {Array<{ rel: string; content: string }>} */
+const jsChunks = [];
 
 for (const file of files) {
   const rel = path.relative(ROOT, file);
@@ -60,6 +62,7 @@ for (const file of files) {
     }
   }
   if (file.endsWith('.js')) {
+    jsChunks.push({ rel, content });
     THREE_EXTERNAL_RE.lastIndex = 0;
     if (THREE_EXTERNAL_RE.test(content)) threeExternalFiles.push(rel);
     REACT_EXTERNAL_RE.lastIndex = 0;
@@ -67,6 +70,30 @@ for (const file of files) {
     REACT_DOM_EXTERNAL_RE.lastIndex = 0;
     if (REACT_DOM_EXTERNAL_RE.test(content)) reactDomExternalFiles.push(rel);
   }
+}
+
+/**
+ * Locate all `__name(..., "<name>")` tagged function/component bodies across built JS chunks.
+ * @param {string} name
+ * @param {{ startToken?: string; maxLookback?: number }} [opts]
+ */
+function findNamedBodies(name, opts = {}) {
+  const { startToken, maxLookback = 4000 } = opts;
+  const re = new RegExp(`,\\s*"${name}"\\)`, 'g');
+  /** @type {Array<{ rel: string; body: string }>} */
+  const matches = [];
+  for (const { rel, content } of jsChunks) {
+    for (const match of content.matchAll(re)) {
+      const end = match.index + match[0].length;
+      let start = Math.max(0, match.index - maxLookback);
+      if (startToken) {
+        const tokenIdx = content.lastIndexOf(startToken, match.index);
+        if (tokenIdx >= start) start = tokenIdx;
+      }
+      matches.push({ rel, body: content.slice(start, end) });
+    }
+  }
+  return matches;
 }
 
 if (threeExternalFiles.length === 0) {
@@ -79,6 +106,93 @@ if (reactExternalFiles.length === 0) {
 }
 if (reactDomExternalFiles.length === 0) {
   errors.push('no external `react-dom` imports found in dist-lib/**/*.js; react-dom appears inlined');
+}
+
+// Verify all Radix React 19 compat patches from scripts/radix-react19-compat.ts
+// survived bundling/minification across every chunk in dist-lib/**/*.js.
+const poppers = findNamedBodies('Popper', { startToken: '__scopePopper', maxLookback: 1200 });
+if (
+  poppers.length === 0 ||
+  poppers.some((m) => !m.body.includes('subscribeToAnchorChange') || !m.body.includes('anchorRef'))
+) {
+  errors.push(
+    'missing patched @radix-ui/react-popper Popper (expected anchorRef + subscribeToAnchorChange in dist-lib/**/*.js)',
+  );
+}
+const popperContents = findNamedBodies('PopperContent', { startToken: 'forwardRef(', maxLookback: 8000 });
+if (
+  popperContents.length === 0 ||
+  popperContents.some((m) => !m.body.includes('subscribeToAnchorChange'))
+) {
+  errors.push(
+    'missing patched @radix-ui/react-popper PopperContent (expected subscribeToAnchorChange in dist-lib/**/*.js)',
+  );
+}
+
+const useIdModerns = findNamedBodies('useIdModern', { startToken: 'function ', maxLookback: 400 });
+if (useIdModerns.length === 0) {
+  errors.push('missing patched @radix-ui/react-id useIdModern in dist-lib/**/*.js');
+}
+
+const useStateMachines = findNamedBodies('useStateMachine', { startToken: 'function ', maxLookback: 600 });
+if (
+  useStateMachines.length === 0 ||
+  useStateMachines.some(
+    (m) => m.body.includes('useReducer') || !m.body.includes('useState') || !m.body.includes('useRef'),
+  )
+) {
+  errors.push(
+    'missing patched @radix-ui/react-presence useStateMachine (expected useState+useRef without useReducer in dist-lib/**/*.js)',
+  );
+}
+
+const usePresences = findNamedBodies('usePresence', { startToken: 'function ', maxLookback: 3000 });
+if (
+  usePresences.length === 0 ||
+  usePresences.some(
+    (m) => /\buseState\b/.test(m.body) || !m.body.includes('addEventListener("animationend"'),
+  )
+) {
+  errors.push(
+    'missing patched @radix-ui/react-presence usePresence (expected ref-callback animationend listener without node useState in dist-lib/**/*.js)',
+  );
+}
+
+const rovingFocusImpls = findNamedBodies('RovingFocusGroupImpl', { startToken: 'forwardRef(', maxLookback: 4000 });
+if (
+  rovingFocusImpls.length === 0 ||
+  rovingFocusImpls.some(
+    (m) =>
+      m.body.includes('useState(0)') ||
+      !/\.current\s*\+=\s*1/.test(m.body) ||
+      !m.body.includes('Math.max(0,'),
+  )
+) {
+  errors.push(
+    'missing patched @radix-ui/react-roving-focus RovingFocusGroupImpl (expected ref-based focusableItemsCount without useState(0) in dist-lib/**/*.js)',
+  );
+}
+
+const useSizes = findNamedBodies('useSize', { startToken: 'function ', maxLookback: 1500 });
+if (
+  useSizes.length === 0 ||
+  useSizes.some((m) => !m.body.includes('useRef(') || !/\.current\s*!==\s*void 0/.test(m.body))
+) {
+  errors.push(
+    'missing patched @radix-ui/react-use-size useSize (expected sizeRef clear guard in dist-lib/**/*.js)',
+  );
+}
+
+// CollapsibleContentImpl is currently tree-shaken out of dist-lib (only Collapsible + CollapsibleTrigger are used).
+// If CollapsibleContent is ever bundled, require the patched isPresentRef guard to be present.
+const collapsibleContentImpls = findNamedBodies('CollapsibleContentImpl', {
+  startToken: 'forwardRef(',
+  maxLookback: 4000,
+});
+if (collapsibleContentImpls.some((m) => !/\.current\s*!==/.test(m.body))) {
+  errors.push(
+    'unpatched @radix-ui/react-collapsible CollapsibleContentImpl found in dist-lib/**/*.js (missing isPresentRef guard)',
+  );
 }
 
 if (errors.length > 0) {

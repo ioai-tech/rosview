@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
 /** Container width (px) below which the sidebar stacks under the panels. */
 export const STACKED_LAYOUT_MAX_WIDTH_PX = 640;
@@ -19,19 +19,27 @@ export const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffe
  */
 export function useStackedLayout(ref: RefObject<HTMLElement | null>, remeasureKey?: unknown): boolean {
   const [stacked, setStacked] = useState(false);
+  const stackedRef = useRef(false);
   useIsomorphicLayoutEffect(() => {
     const el = ref.current;
     if (!el) {
       return;
     }
-    setStacked(isStackedLayoutWidth(el.getBoundingClientRect().width));
+    const update = (width: number) => {
+      const next = isStackedLayoutWidth(width);
+      if (next !== stackedRef.current) {
+        stackedRef.current = next;
+        setStacked(next);
+      }
+    };
+    update(el.getBoundingClientRect().width);
     if (typeof ResizeObserver === 'undefined') {
       return;
     }
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (entry) {
-        setStacked(isStackedLayoutWidth(entry.contentRect.width));
+        update(entry.contentRect.width);
       }
     });
     observer.observe(el);

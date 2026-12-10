@@ -71,6 +71,7 @@
     "benchmark:h264": "node scripts/benchmark-h264.mjs",
     "pretest:e2e": "npm run gen:e2e:fixtures",
     "test:e2e": "playwright test",
+    "test:e2e:lib-compat": "node scripts/test-lib-compat.mjs",
     "test:e2e:perf": "playwright test tests/playback-perf.spec.ts",
     "perf:compare": "node scripts/compare-playback-perf.mjs",
     "gen:message-keys": "node scripts/gen-message-keys.mjs"

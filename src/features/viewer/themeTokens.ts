@@ -1,4 +1,4 @@
-import { useLayoutEffect } from 'react';
+import { useLayoutEffect, type RefObject } from 'react';
 
 export interface RosViewThemeColors {
   primary?: string;
@@ -38,22 +38,27 @@ export function themeTokenProperties(
   return out;
 }
 
-/** Sets the host's theme tokens on the viewer root and removes them when they go away. */
+/**
+ * Sets the host's theme tokens on the viewer root and removes them when they go away.
+ * When passed a `RefObject`, the ref must be attached unconditionally on initial commit
+ * (pass an `HTMLElement | null` instead if the root element mounts conditionally).
+ */
 export function useThemeTokens(
-  root: HTMLElement | null,
+  root: HTMLElement | RefObject<HTMLElement | null> | null,
   tokens: RosViewThemeTokens | undefined,
   scheme: 'light' | 'dark',
 ): void {
   const key = JSON.stringify(themeTokenProperties(tokens, scheme));
   useLayoutEffect(() => {
-    if (!root) return;
+    const el = root && 'current' in root ? root.current : root;
+    if (!el) return;
     const properties = JSON.parse(key) as Record<string, string>;
     for (const [property, value] of Object.entries(properties)) {
-      root.style.setProperty(property, value);
+      el.style.setProperty(property, value);
     }
     return () => {
       for (const property of Object.keys(properties)) {
-        root.style.removeProperty(property);
+        el.style.removeProperty(property);
       }
     };
   }, [root, key]);
