@@ -16,6 +16,7 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import path from 'path';
 import { fileURLToPath } from 'node:url';
+import { radixReact19CompatPlugin } from './scripts/radix-react19-compat.ts';
 
 /** Directory containing this config file (avoids `process.cwd()` so entry paths stay stable). */
 const packageDir = path.dirname(fileURLToPath(import.meta.url));
@@ -33,7 +34,7 @@ export default defineConfig({
   define: {
     'import.meta.env.VITE_SAMPLE_DATASETS_MANIFEST_URL': JSON.stringify('off'),
   },
-  plugins: [react(), tailwindcss()],
+  plugins: [radixReact19CompatPlugin(), react(), tailwindcss()],
   resolve: {
     alias: {
       '@': path.join(packageDir, 'src'),
