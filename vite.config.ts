@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { radixReact19CompatPlugin } from './scripts/radix-react19-compat.ts';
 
 /** Vite copies public/ and dereference symlinks; keep local MCAPs as links. */
 function preserveUserMcapSymlinks(): Plugin {
@@ -32,7 +33,13 @@ export default defineConfig({
   base: './',
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
+    include: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'scripts/**/*.test.mjs'],
+    server: {
+      deps: {
+        // Inline @radix-ui/* so radixReact19CompatPlugin transforms them in Vitest too.
+        inline: [/@radix-ui\//],
+      },
+    },
     coverage: {
       provider: 'v8',
       include: ['src/**/*.{ts,tsx}'],
@@ -49,7 +56,7 @@ export default defineConfig({
       },
     },
   },
-  plugins: [react(), preserveUserMcapSymlinks()],
+  plugins: [radixReact19CompatPlugin(), react(), preserveUserMcapSymlinks()],
   resolve: {
     alias: {
       '@': path.resolve(import.meta.dirname, './src'),
@@ -73,6 +80,9 @@ export default defineConfig({
     },
   },
   optimizeDeps: {
+    rolldownOptions: {
+      plugins: [radixReact19CompatPlugin()],
+    },
     // Playback workers are imported only after a dataset is opened. Pre-bundle their
     // transitive parser/decompression deps up front so first-open in dev does not
     // trigger Vite's "new dependencies optimized" reload and bounce back to home.

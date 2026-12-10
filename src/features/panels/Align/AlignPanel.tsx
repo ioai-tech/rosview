@@ -88,6 +88,7 @@ export const AlignPanel: React.FC<AlignPanelProps> = (props) => {
     centerTime: Time;
   } | null>(null);
   const [containerSize, setContainerSize] = useState({ w: 300, h: 120 });
+  const containerSizeRef = useRef({ w: 300, h: 120 });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -295,9 +296,11 @@ export const AlignPanel: React.FC<AlignPanelProps> = (props) => {
     }
     const syncSize = () => {
       const { clientWidth, clientHeight } = el;
-      setContainerSize((prev) =>
-        prev.w === clientWidth && prev.h === clientHeight ? prev : { w: clientWidth, h: clientHeight },
-      );
+      if (containerSizeRef.current.w !== clientWidth || containerSizeRef.current.h !== clientHeight) {
+        const next = { w: clientWidth, h: clientHeight };
+        containerSizeRef.current = next;
+        setContainerSize(next);
+      }
     };
     syncSize();
     const ro = new ResizeObserver(() => {

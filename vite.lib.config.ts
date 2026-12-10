@@ -15,6 +15,7 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import { fileURLToPath } from 'node:url';
+import { radixReact19CompatPlugin } from './scripts/radix-react19-compat.ts';
 
 /** Directory containing this config file (avoids `process.cwd()` so entry paths stay stable). */
 const packageDir = path.dirname(fileURLToPath(import.meta.url));
@@ -32,7 +33,7 @@ export default defineConfig({
   define: {
     'import.meta.env.VITE_SAMPLE_DATASETS_MANIFEST_URL': JSON.stringify('off'),
   },
-  plugins: [react()],
+  plugins: [radixReact19CompatPlugin(), react()],
   resolve: {
     alias: {
       '@': path.join(packageDir, 'src'),

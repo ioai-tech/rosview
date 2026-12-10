@@ -9,6 +9,8 @@ jobs:
   validate:
     name: Validate
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
 
@@ -18,6 +20,8 @@ jobs:
           cache: 'npm'
 
       - run: npm ci
+      - name: Verify tag matches package.json version
+        run: node -e "const v = require('./package.json').version; const tag = process.env.GITHUB_REF_NAME; if (tag !== 'v' + v) { console.error('Tag ' + tag + ' does not match package.json version v' + v); process.exit(1); }"
       - run: npm run lint
       - run: npm test
       - run: npm run build
@@ -56,8 +60,9 @@ jobs:
 
       # Authenticate via npm Trusted Publishing (OIDC). Do not set
       # NODE_AUTH_TOKEN here — classic publish tokens are deprecated.
+      # Publish 1.8.x maintenance releases under the `v1` dist-tag so `latest` stays on 2.x.
       - name: Publish
-        run: npm publish --access public
+        run: npm publish --access public --ignore-scripts --tag v1
 
   github-release:
     name: Create GitHub Release
@@ -76,4 +81,5 @@ jobs:
           name: ${{ github.ref_name }}
           generate_release_notes: true
           draft: false
+          make_latest: false
           prerelease: ${{ contains(github.ref_name, '-') }}

@@ -7,7 +7,7 @@ import type {
   Subscription,
 } from '@/core/types/player';
 import { MAX_PLAYBACK_SPEED } from '@/core/types/player';
-import type { DataQualityReport, Initialization, MessageEvent, PlayerProblem, Time, TimeRange } from '@/core/types/ros';
+import type { DataQualityReport, Initialization, MessageEvent, PlayerProblem, Time, TimeRange, TopicInfo } from '@/core/types/ros';
 import { messageBus } from '@/core/pipeline/messageBus';
 import { useMessagePipelineStore } from '@/core/pipeline/store';
 import type { ISourceHandle } from '@/infra/workers/ISourceHandle';
@@ -438,17 +438,26 @@ export class IterablePlayer implements Player {
         Object.entries(this._initialization.publishersByTopic).map(([k, v]) => [k, new Set(v)]),
       );
       const stats = this._initialization.topicStats;
-      const mergedTopics = this._initialization.topics.map((t) => {
+      const mergedTopicsByName = new Map<string, TopicInfo>();
+      for (const t of this._initialization.topics) {
+        const existing = mergedTopicsByName.get(t.name);
+        if (existing) {
+          if (existing.type === "unknown" && t.type !== "unknown") {
+            existing.type = t.type;
+          }
+          continue;
+        }
         const s = stats[t.name];
         const messageCount = t.messageCount ?? s?.messageCount;
         const frequency = t.frequency ?? s?.frequency;
-        return {
+        mergedTopicsByName.set(t.name, {
           ...t,
           messageCount,
           frequency,
           durationSec: t.durationSec ?? s?.durationSec ?? deriveDurationSec(messageCount, frequency),
-        };
-      });
+        });
+      }
+      const mergedTopics = Array.from(mergedTopicsByName.values());
       this._state.activeData = {
         topics: mergedTopics,
         datatypes: this._initialization.datatypes,

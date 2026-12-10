@@ -1,6 +1,6 @@
 {
   "name": "@ioai/rosview",
-  "version": "1.8.2",
+  "version": "1.8.3",
   "description": "High-performance robotics data visualization for MCAP, ROS bag, ROS2 db3, HDF5 and BVH — embeddable React component and standalone SPA",
   "keywords": [
     "ros",
@@ -57,7 +57,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "build:lib": "tsc -b && vite build --config vite.lib.config.ts && npm run build:lib:types",
+    "build:lib": "tsc -b && vite build --config vite.lib.config.ts && npm run build:lib:types && node scripts/check-lib-radix-compat.mjs",
     "build:lib:types": "tsc -p tsconfig.lib.json --emitDeclarationOnly && api-extractor run -c api-extractor.rosview.json --local && api-extractor run -c api-extractor.urdf-preview.json --local",
     "typecheck": "tsc -b --noEmit",
     "prepublishOnly": "npm run lint && npm test && npm run build:lib",

@@ -169,6 +169,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ player, extensionConte
   const [timeDisplayMode, setTimeDisplayMode] = useState<PlaybackTimeDisplayMode>(() => readStoredPlaybackTimeMode());
   const [playbackSettingsMenubarValue, setPlaybackSettingsMenubarValue] = useState('');
   const [trackWidthPx, setTrackWidthPx] = useState(0);
+  const trackWidthPxRef = useRef(0);
   const timeDisplayModeRef = useRef<PlaybackTimeDisplayMode>(readStoredPlaybackTimeMode());
 
   const timezone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, []);
@@ -196,11 +197,11 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ player, extensionConte
     }
 
     const updateTrackWidth = () => {
-      const rect = track.getBoundingClientRect();
-      setTrackWidthPx((prev) => {
-        const next = Math.round(rect.width);
-        return prev === next ? prev : next;
-      });
+      const next = Math.round(track.getBoundingClientRect().width);
+      if (next !== trackWidthPxRef.current) {
+        trackWidthPxRef.current = next;
+        setTrackWidthPx(next);
+      }
     };
 
     updateTrackWidth();
