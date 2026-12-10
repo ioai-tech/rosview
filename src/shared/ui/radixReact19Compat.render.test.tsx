@@ -636,4 +636,101 @@ describe('Radix primitives React 19 commit-phase stability (issue #126)', () => 
     expect(menubarRectSpy).toHaveBeenCalled();
     expect(dropdownRectSpy).toHaveBeenCalled();
   });
+
+  it('syncs RovingFocusGroup tabIndex across re-renders, disabled toggling, Shift+Tab, blur, and nested asChild', async () => {
+    function DynamicMenubar({ disabled, tick }: { disabled: boolean; tick: number }) {
+      return (
+        <div data-render-tick={tick}>
+          <Menubar data-testid="dynamic-menubar">
+            <MenubarMenu value="file">
+              <MenubarTrigger type="button" data-testid="dynamic-trigger" disabled={disabled}>
+                File {tick}
+              </MenubarTrigger>
+              <MenubarContent>
+                <MenubarItem>Open</MenubarItem>
+              </MenubarContent>
+            </MenubarMenu>
+          </Menubar>
+          <Menubar asChild>
+            <div tabIndex={3} data-testid="nested-aschild-menubar">
+              <MenubarMenu value="nested">
+                <MenubarTrigger type="button">Nested</MenubarTrigger>
+                <MenubarContent>
+                  <MenubarItem>Item</MenubarItem>
+                </MenubarContent>
+              </MenubarMenu>
+            </div>
+          </Menubar>
+        </div>
+      );
+    }
+
+    root.render(<DynamicMenubar disabled={false} tick={1} />);
+    await waitForCondition(() => container.querySelector('[data-render-tick="1"]') !== null);
+    const bar = container.querySelector<HTMLElement>('[data-testid="dynamic-menubar"]')!;
+    const trigger = container.querySelector<HTMLButtonElement>('[data-testid="dynamic-trigger"]')!;
+    expect(bar.tabIndex).toBe(0);
+    expect(
+      container.querySelector<HTMLElement>('[data-testid="nested-aschild-menubar"]')?.tabIndex,
+    ).toBe(3);
+
+    // Re-render without state change preserves tabIndex = 0.
+    root.render(<DynamicMenubar disabled={false} tick={2} />);
+    await waitForCondition(() => container.querySelector('[data-render-tick="2"]') !== null);
+    expect(bar.tabIndex).toBe(0);
+
+    // Disabling all triggers flips group tabIndex 0 -> -1; re-enabling restores -1 -> 0.
+    root.render(<DynamicMenubar disabled={true} tick={3} />);
+    await waitForCondition(() => container.querySelector('[data-render-tick="3"]') !== null);
+    expect(bar.tabIndex).toBe(-1);
+
+    root.render(<DynamicMenubar disabled={false} tick={4} />);
+    await waitForCondition(() => container.querySelector('[data-render-tick="4"]') !== null);
+    expect(bar.tabIndex).toBe(0);
+
+    // Shift+Tab (isTabbingBackOut) flips tabIndex to -1; focusout/blur restores 0.
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }));
+    await waitForCondition(() => bar.tabIndex === -1);
+    bar.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    await waitForCondition(() => bar.tabIndex === 0);
+
+    expect(uncaughtErrors).toEqual([]);
+  });
+
+  it('cleans up Presence listeners and timers cleanly when unmounted mid-exit animation', async () => {
+    vi.spyOn(window, 'getComputedStyle').mockImplementation(
+      (element) => (element as HTMLElement).style,
+    );
+
+    function AnimatedHost({ mounted, present }: { mounted: boolean; present: boolean }) {
+      if (!mounted) return <div data-testid="unmounted" />;
+      return (
+        <Presence present={present}>
+          <div data-testid="mid-exit-node" style={{ animationName: present ? 'enter' : 'exit' }} />
+        </Presence>
+      );
+    }
+
+    root.render(<AnimatedHost mounted={true} present={true} />);
+    await waitForCondition(() => container.querySelector('[data-testid="mid-exit-node"]') !== null);
+    const node = container.querySelector<HTMLElement>('[data-testid="mid-exit-node"]')!;
+    const removeListenerSpy = vi.spyOn(node, 'removeEventListener');
+
+    root.render(<AnimatedHost mounted={true} present={false} />);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(container.querySelector('[data-testid="mid-exit-node"]')).toBe(node);
+
+    // Unmount entire Presence subtree mid-exit before animationend fires.
+    root.render(<AnimatedHost mounted={false} present={false} />);
+    await waitForCondition(() => container.querySelector('[data-testid="unmounted"]') !== null);
+
+    expect(removeListenerSpy).toHaveBeenCalledWith('animationstart', expect.any(Function));
+    expect(removeListenerSpy).toHaveBeenCalledWith('animationcancel', expect.any(Function));
+    expect(removeListenerSpy).toHaveBeenCalledWith('animationend', expect.any(Function));
+
+    // Late animationend event after unmount must not throw or schedule updates.
+    node.dispatchEvent(Object.assign(new Event('animationend'), { animationName: 'exit' }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(uncaughtErrors).toEqual([]);
+  });
 });

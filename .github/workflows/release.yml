@@ -9,6 +9,8 @@ jobs:
   validate:
     name: Validate
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
 
@@ -38,6 +40,8 @@ jobs:
     name: Lib Compat (React ${{ matrix.react }} / ${{ matrix.bundler }})
     needs: validate
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:

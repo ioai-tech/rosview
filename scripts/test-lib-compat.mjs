@@ -8,8 +8,7 @@
  *   node scripts/test-lib-compat.mjs --react 19.3.1 --bundler vite
  *   node scripts/test-lib-compat.mjs --react 19.3.1 --bundler webpack
  *   node scripts/test-lib-compat.mjs --react 19.3.1 --bundler webpack \
- *     --mcap /data/embodiflow/robots/sonic-humanoid/001dd586-1930-4534-993f-714d2ba72816-tf_SONIC_20260415_092958_0.mcap \
- *     --playback-ms 35000
+ *     --mcap /path/to/recording.mcap --playback-ms 35000
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -57,7 +56,12 @@ try {
     packagesToInstall.push(`react@${opts.react}`, `react-dom@${opts.react}`);
   }
   if (opts.bundler === 'webpack') {
-    packagesToInstall.push('webpack@^5.99.0', 'webpack-cli@^6.0.1', 'css-loader@^7.1.2', 'style-loader@^4.0.0');
+    packagesToInstall.push(
+      'webpack@5.113.0',
+      'webpack-cli@6.0.1',
+      'css-loader@7.1.5',
+      'style-loader@4.0.0',
+    );
   }
 
   let reactDir = path.join(ROOT, 'node_modules');
@@ -70,11 +74,21 @@ try {
       JSON.stringify({ name: 'rosview-compat-harness', private: true }, null, 2),
     );
     console.log(`[test-lib-compat] Installing isolated harness packages: ${packagesToInstall.join(' ')}`);
-    execFileSync(
-      npmBin,
-      ['install', '--no-audit', '--no-fund', '--no-package-lock', ...packagesToInstall],
-      { cwd: tempEnvDir, stdio: 'inherit' },
-    );
+    const maxAttempts = 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        execFileSync(
+          npmBin,
+          ['install', '--no-audit', '--no-fund', '--no-package-lock', ...packagesToInstall],
+          { cwd: tempEnvDir, stdio: 'inherit' },
+        );
+        break;
+      } catch (err) {
+        if (attempt === maxAttempts) throw err;
+        console.warn(`[test-lib-compat] npm install attempt ${attempt}/${maxAttempts} failed; retrying...`);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, attempt * 2000);
+      }
+    }
     const installedModules = path.join(tempEnvDir, 'node_modules');
     if (opts.react !== 'workspace') {
       reactDir = installedModules;
@@ -113,6 +127,7 @@ try {
   const env = {
     ...process.env,
     PW_TEST_HTML_REPORT_OPEN: 'never',
+    ROSVIEW_PW_NO_WEBSERVER: '1',
     ROSVIEW_EMBED_BUNDLER: opts.bundler,
     ROSVIEW_EMBED_REACT_DIR: reactDir,
     ROSVIEW_EMBED_WEBPACK_DIR: webpackDir,

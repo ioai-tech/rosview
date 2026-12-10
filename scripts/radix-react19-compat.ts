@@ -115,10 +115,18 @@ export function patchRadixPopper(code: string): string | null {
     const [content, setContent] = React.useState(null);`,
     `    const context = usePopperContext(CONTENT_NAME, __scopePopper);
     const [anchor, setAnchor] = React.useState(null);
+    const anchorStateRef = React.useRef(anchor);
+    anchorStateRef.current = anchor;
     const { anchorRef, subscribeToAnchorChange } = context;
     useLayoutEffect(() => {
-      setAnchor(anchorRef.current);
-      return subscribeToAnchorChange(setAnchor);
+      const updateAnchor = (nextAnchor) => {
+        if (anchorStateRef.current !== nextAnchor) {
+          anchorStateRef.current = nextAnchor;
+          setAnchor(nextAnchor);
+        }
+      };
+      updateAnchor(anchorRef.current);
+      return subscribeToAnchorChange(updateAnchor);
     }, [anchorRef, subscribeToAnchorChange]);
     const [content, setContent] = React.useState(null);`,
     '@radix-ui/react-popper PopperContent anchor subscription',
@@ -374,12 +382,16 @@ export function patchRadixRovingFocus(code: string): string | null {
   out = replaceExact(
     out,
     `  const [focusableItemsCount, setFocusableItemsCount] = React.useState(0);`,
-    `  const explicitTabIndex =
-    groupProps.tabIndex !== void 0
-      ? groupProps.tabIndex
-      : groupProps.asChild && React.isValidElement(groupProps.children)
-        ? groupProps.children.props?.tabIndex
-        : void 0;
+    `  let explicitTabIndex = groupProps.tabIndex;
+  let tabIndexChild = groupProps.asChild ? groupProps.children : null;
+  while (explicitTabIndex === void 0 && React.isValidElement(tabIndexChild)) {
+    const childProps = tabIndexChild.props;
+    if (childProps?.tabIndex !== void 0) {
+      explicitTabIndex = childProps.tabIndex;
+      break;
+    }
+    tabIndexChild = childProps?.asChild ? childProps.children : null;
+  }
   const focusableItemsCountRef = React.useRef(0);
   const isTabbingBackOutRef = React.useRef(isTabbingBackOut);
   isTabbingBackOutRef.current = isTabbingBackOut;

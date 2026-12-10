@@ -38,7 +38,11 @@ export function themeTokenProperties(
   return out;
 }
 
-/** Sets the host's theme tokens on the viewer root and removes them when they go away. */
+/**
+ * Sets the host's theme tokens on the viewer root and removes them when they go away.
+ * When passed a `RefObject`, the ref must be attached unconditionally on initial commit
+ * (pass an `HTMLElement | null` instead if the root element mounts conditionally).
+ */
 export function useThemeTokens(
   root: HTMLElement | RefObject<HTMLElement | null> | null,
   tokens: RosViewThemeTokens | undefined,

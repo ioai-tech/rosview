@@ -411,8 +411,12 @@ export default defineConfig({
         }
 
         const rel = reqUrl.pathname === '/' ? '/index.html' : reqUrl.pathname;
-        const full = path.join(hostDistDir, rel);
-        if (!full.startsWith(hostDistDir) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+        const full = path.resolve(hostDistDir, `.${rel}`);
+        if (
+          (full !== hostDistDir && !full.startsWith(`${hostDistDir}${path.sep}`)) ||
+          !fs.existsSync(full) ||
+          fs.statSync(full).isDirectory()
+        ) {
           res.writeHead(404);
           res.end('Not found');
           return;
