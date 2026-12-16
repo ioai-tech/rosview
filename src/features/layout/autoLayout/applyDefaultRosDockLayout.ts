@@ -203,10 +203,7 @@ export interface BuildDefaultRosLayoutOptions {
   webgl?: boolean;
 }
 
-const MAX_JOINT_STATE_PLOTS = 4;
-const MAX_IMU_PLOTS = 2;
-const PLOTS_PER_ROW = 3;
-/** Share of the column height given to the Raw Messages strip under other panels. */
+/** Share of the column height given to the Raw Messages strip when no Plot shares the bottom row. */
 const RAW_STRIP_PERCENT = 14;
 
 function isTransformTopicType(type: string): boolean {
@@ -250,20 +247,40 @@ function plotTabTitle(topic: string): string {
   return parts.slice(-2).join('/') || topic;
 }
 
-/** One Plot per JointState topic (`position[:]`, measured streams first) and per Imu topic. */
-function appendSensorPlots(
+/** Prefer whole-body / arm joint states over end-effector (gripper/finger/hand) sub-streams, then shallower paths. */
+function primaryJointTopicRank(topicName: string): number {
+  const lower = topicName.toLowerCase();
+  const isEndEffector = /(gripper|finger|hand)/.test(lower) ? 10 : 0;
+  const depth = topicName.split('/').filter(Boolean).length;
+  return isEndEffector + depth;
+}
+
+/**
+ * At most one default Plot panel per recording (LowState > measured JointState > Imu).
+ * Keeping a single Plot avoids clutter and lets users switch topics from its picker.
+ */
+function appendPrimarySensorPlot(
   topics: ReadonlyArray<TopicInfo>,
   configById: Record<string, FoxgloveConfig>,
-): string[] {
-  const ids: string[] = [];
-  const jointTopics = topics
+): string | undefined {
+  if (hasRobotLowLevelState(topics)) {
+    const id = createPanelInstanceId('Plot');
+    configById[id] = {};
+    return id;
+  }
+
+  const primaryJointTopic = topics
     .filter((topic) => isJointStateSchema(topic.type))
-    .sort((a, b) => measuredTopicRank(a.name) - measuredTopicRank(b.name) || a.name.localeCompare(b.name))
-    .slice(0, MAX_JOINT_STATE_PLOTS);
-  for (const topic of jointTopics) {
+    .sort(
+      (a, b) =>
+        measuredTopicRank(a.name) - measuredTopicRank(b.name) ||
+        primaryJointTopicRank(a.name) - primaryJointTopicRank(b.name) ||
+        a.name.localeCompare(b.name),
+    )[0];
+  if (primaryJointTopic) {
     const detected = detectPlotSeriesForTopic({
-      topic: topic.name,
-      schemaName: topic.type,
+      topic: primaryJointTopic.name,
+      schemaName: primaryJointTopic.type,
       jointStateFields: ['position'],
     });
     const series = detected.series.map((entry) => ({
@@ -273,20 +290,22 @@ function appendSensorPlots(
     }));
     const config: PlotConfig = { ...defaultPlotConfig(), series };
     const id = createPanelInstanceId('Plot');
-    configById[id] = { ...config, [FOXGLOVE_PANEL_TITLE_KEY]: plotTabTitle(topic.name) };
-    ids.push(id);
+    configById[id] = { ...config, [FOXGLOVE_PANEL_TITLE_KEY]: plotTabTitle(primaryJointTopic.name) };
+    return id;
   }
-  const imuTopics = topics.filter((topic) => isImuSchema(topic.type)).slice(0, MAX_IMU_PLOTS);
-  for (const topic of imuTopics) {
+
+  const primaryImuTopic = topics.find((topic) => isImuSchema(topic.type));
+  if (primaryImuTopic) {
     const paths = ['angular_velocity.x', 'angular_velocity.y', 'angular_velocity.z', 'linear_acceleration.x', 'linear_acceleration.y', 'linear_acceleration.z'];
     const series = paths.map((path, index) =>
-      createPlotSeries({ id: `series-${index + 1}`, topic: topic.name, path, label: path, color: paletteColor(index) }),
+      createPlotSeries({ id: `series-${index + 1}`, topic: primaryImuTopic.name, path, label: path, color: paletteColor(index) }),
     );
     const id = createPanelInstanceId('Plot');
-    configById[id] = { ...defaultPlotConfig(), series, [FOXGLOVE_PANEL_TITLE_KEY]: plotTabTitle(topic.name) };
-    ids.push(id);
+    configById[id] = { ...defaultPlotConfig(), series, [FOXGLOVE_PANEL_TITLE_KEY]: plotTabTitle(primaryImuTopic.name) };
+    return id;
   }
-  return ids;
+
+  return undefined;
 }
 
 function isHdf5Dataset(
@@ -361,15 +380,16 @@ export function buildDefaultRosFoxgloveLayoutData(
       configById[threeDId] = {};
       motionPanels.push(threeDId);
     }
-    if (hasRobotLowLevelState(topics)) {
-      const plotId = createPanelInstanceId('Plot');
-      configById[plotId] = {};
-      motionPanels.push(plotId);
-    }
-    motionPanels.push(...appendSensorPlots(topics, configById));
-    for (let at = 0; at < motionPanels.length; at += PLOTS_PER_ROW) {
-      const motionMosaic = rowMosaicFromPanelIds(motionPanels.slice(at, at + PLOTS_PER_ROW));
-      if (motionMosaic) stackParts.push(motionMosaic);
+    const motionMosaic = rowMosaicFromPanelIds(motionPanels);
+    if (motionMosaic) stackParts.push(motionMosaic);
+
+    const primaryPlotId = appendPrimarySensorPlot(topics, configById);
+    if (primaryPlotId) {
+      const rawId = appendFallbackRawMessagesPanel(topics, configById, {
+        excludeTopics: usedImageTopics,
+      });
+      const plotRawMosaic = rowMosaicFromPanelIds([primaryPlotId, rawId]);
+      if (plotRawMosaic) stackParts.push(plotRawMosaic);
     }
   }
 

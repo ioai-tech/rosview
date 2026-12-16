@@ -4,6 +4,25 @@ import type { PointBucket } from './types';
 import { quantizePlotX } from './plotPointCollector';
 
 export function uniqueSortedPoints(points: NumericPoint[]): NumericPoint[] {
+  const n = points.length;
+  if (n === 0) return [];
+  let strictlyAscending = true;
+  let prevX = quantizePlotX(points[0].x);
+  for (let i = 1; i < n; i++) {
+    const x = quantizePlotX(points[i].x);
+    if (x <= prevX) {
+      strictlyAscending = false;
+      break;
+    }
+    prevX = x;
+  }
+  if (strictlyAscending) {
+    const out = new Array<NumericPoint>(n);
+    for (let i = 0; i < n; i++) {
+      out[i] = { x: quantizePlotX(points[i].x), y: points[i].y };
+    }
+    return out;
+  }
   const map = new Map<number, number | null>();
   for (const point of points) {
     const x = quantizePlotX(point.x);
@@ -71,13 +90,16 @@ export function alignBuckets(
     return { bucket, rawPoints, points };
   });
 
-  const rawXSet = new Set<number>();
-  for (const entry of normalized) {
-    for (const point of entry.rawPoints) {
-      rawXSet.add(point.x);
+  const computeRawXCount = (sharedRaw: boolean): number => {
+    if (sharedRaw) return normalized[0]?.rawPoints.length ?? 0;
+    const rawXSet = new Set<number>();
+    for (const entry of normalized) {
+      for (const point of entry.rawPoints) {
+        rawXSet.add(point.x);
+      }
     }
-  }
-  const rawXCount = rawXSet.size;
+    return rawXSet.size;
+  };
 
   // Fast path: single runtime series needs no union alignment.
   if (normalized.length === 1) {
@@ -85,6 +107,7 @@ export function alignBuckets(
     if (!entry) {
       return { data: [[]] as uPlot.AlignedData, sampleRatio: 1 };
     }
+    const rawXCount = entry.rawPoints.length;
     let xValues = entry.points.map((point) => point.x);
     let yValues = entry.points.map((point) => point.y ?? null);
     if (downsample && xValues.length > maxPoints) {
@@ -97,18 +120,69 @@ export function alignBuckets(
     return { data: [xValues, yValues] as uPlot.AlignedData, sampleRatio };
   }
 
-  const xSet = new Set<number>();
-  for (const entry of normalized) {
-    for (const point of entry.points) {
-      xSet.add(point.x);
+  // Fast path: all buckets share the exact same X timeline (e.g. multi-joint JointState / IMU / LowState).
+  const firstEntry = normalized[0];
+  let sharedTimeline = firstEntry != null;
+  if (sharedTimeline) {
+    const firstPts = firstEntry.points;
+    const len = firstPts.length;
+    for (let b = 1; b < normalized.length && sharedTimeline; b++) {
+      const pts = normalized[b].points;
+      if (pts.length !== len) {
+        sharedTimeline = false;
+        break;
+      }
+      for (let i = 0; i < len; i++) {
+        if (pts[i].x !== firstPts[i].x) {
+          sharedTimeline = false;
+          break;
+        }
+      }
     }
   }
-  let xValues = Array.from(xSet).sort((a, b) => a - b);
 
-  const pointMaps = normalized.map(
-    (entry) => new Map(entry.points.map((point) => [point.x, point.y])),
-  );
-  let ySeries = pointMaps.map((map) => xValues.map((x) => map.get(x) ?? null));
+  let sharedRawTimeline = sharedTimeline;
+  if (sharedRawTimeline && firstEntry) {
+    const firstRaw = firstEntry.rawPoints;
+    const rawLen = firstRaw.length;
+    for (let b = 1; b < normalized.length && sharedRawTimeline; b++) {
+      const raw = normalized[b].rawPoints;
+      if (raw.length !== rawLen) {
+        sharedRawTimeline = false;
+        break;
+      }
+      if (raw !== normalized[b].points || firstRaw !== firstEntry.points) {
+        for (let i = 0; i < rawLen; i++) {
+          if (raw[i].x !== firstRaw[i].x) {
+            sharedRawTimeline = false;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  const rawXCount = computeRawXCount(sharedRawTimeline);
+
+  let xValues: number[];
+  let ySeries: (number | null)[][];
+  if (sharedTimeline && firstEntry) {
+    xValues = firstEntry.points.map((point) => point.x);
+    ySeries = normalized.map((entry) => entry.points.map((point) => point.y ?? null));
+  } else {
+    const xSet = new Set<number>();
+    for (const entry of normalized) {
+      for (const point of entry.points) {
+        xSet.add(point.x);
+      }
+    }
+    xValues = Array.from(xSet).sort((a, b) => a - b);
+
+    const pointMaps = normalized.map(
+      (entry) => new Map(entry.points.map((point) => [point.x, point.y])),
+    );
+    ySeries = pointMaps.map((map) => xValues.map((x) => map.get(x) ?? null));
+  }
 
   if (downsample && xValues.length > maxPoints) {
     [xValues, ySeries] = downsampleSharedXAxis(xValues, ySeries, maxPoints);

@@ -1,9 +1,11 @@
+import { messageBus } from '@/core/pipeline/messageBus';
 import type { Player } from '@/core/types/player';
 import type { Time } from '@/core/types/ros';
 import { isJointStateSchema } from '@/shared/ros/rosMessageTypes';
 import { fromNano, toNano } from '@/shared/utils/time';
 import { detectPlotPaths, getPreferredXAxisMode } from './autoDetect';
 import { isPlottableSchema } from './plottableSchemas';
+import { lookupPlotSchema } from './schemaRegistry/plotSchemaRegistry';
 import type { JointStateField, PlotSeriesConfig, PlotXAxisMode } from './defaults';
 import { createPlotSeries, paletteColor } from './defaults';
 import { buildJointStateCombinedPath } from './jointStatePaths';
@@ -73,11 +75,31 @@ export async function sampleTopicMessage(args: {
   endTime?: Time;
 }): Promise<unknown> {
   const { player, topic, startTime, endTime } = args;
-  if (!player.getMessagesInTimeRange || !startTime || !endTime) return undefined;
+  const cached = messageBus.getLastMessage(topic)?.message;
+  if (cached !== undefined) return cached;
+  if ((!player.streamMessagesInTimeRange && !player.getMessagesInTimeRange) || !startTime || !endTime) {
+    return undefined;
+  }
+  const anchor = player.getCurrentTime?.() ?? startTime;
+  const anchorNs = toNano(anchor);
+  const startNs = toNano(startTime);
+  const endNs = toNano(endTime);
+  const sampleStart = anchorNs >= startNs && anchorNs <= endNs ? anchor : startTime;
   try {
-    const messages = await player.getMessagesInTimeRange({
-      start: startTime,
-      end: sampleEndTime(startTime, endTime),
+    if (player.streamMessagesInTimeRange) {
+      for await (const batch of player.streamMessagesInTimeRange({
+        start: sampleStart,
+        end: sampleEndTime(sampleStart, endTime),
+        topics: [topic],
+        maxMessages: 1,
+      })) {
+        if (batch[0]) return batch[0].message;
+      }
+      return undefined;
+    }
+    const messages = await player.getMessagesInTimeRange!({
+      start: sampleStart,
+      end: sampleEndTime(sampleStart, endTime),
       topics: [topic],
     });
     return messages[0]?.message;
@@ -158,6 +180,21 @@ export async function buildSeriesForTopic(args: {
 }): Promise<BuildSeriesResult> {
   const { topic, schemaName, player, startTime, endTime, existingSeriesId, jointStateFields } =
     args;
+  const cachedSample = messageBus.getLastMessage(topic)?.message;
+  // Known schemas (JointState, Imu, Pose, LowState, ...) resolve paths directly without
+  // issuing an extra range scan over remote links.
+  if (cachedSample !== undefined || (schemaName != null && lookupPlotSchema(schemaName) != null)) {
+    const direct = detectPlotSeriesForTopic({
+      topic,
+      schemaName,
+      sample: cachedSample,
+      existingSeriesId,
+      jointStateFields,
+    });
+    if (direct.series.some((entry) => entry.path.trim().length > 0)) {
+      return direct;
+    }
+  }
   const sample = await sampleTopicMessage({ player, topic, startTime, endTime });
   return detectPlotSeriesForTopic({
     topic,

@@ -43,6 +43,8 @@ export interface UsePlotChartArgs {
   loading?: boolean;
   /** UI-language names of known series fields (JointState position / velocity / effort). */
   seriesFieldLabels?: Readonly<Record<string, string>>;
+  /** Break lines across unloaded gaps and show dots for isolated single-point segments. */
+  breakTimeGaps?: boolean;
   onViewportStateChange?: (state: PlotViewportState) => void;
 }
 
@@ -233,6 +235,7 @@ export function usePlotChart({
   xRange,
   logStart,
   loading,
+  breakTimeGaps = false,
   onViewportStateChange,
   seriesFieldLabels,
 }: UsePlotChartArgs): UsePlotChartResult {
@@ -253,7 +256,7 @@ export function usePlotChart({
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const interactionCleanupRef = useRef<(() => void) | null>(null);
   const loadingRef = useRef(!!loading);
-  const mountedYUnitRef = useRef<string | undefined>(undefined);
+  const mountedBreakGapsRef = useRef<boolean>(breakTimeGaps);
   const mountedThemeRef = useRef<'light' | 'dark'>(resolvedTheme);
   const tooltipSeriesRef = useRef<PlotTooltipSeries[]>([]);
   const manualViewportRef = useRef<PlotViewportState>({ x: false, y: false });
@@ -491,8 +494,9 @@ export function usePlotChart({
       isLoading: () => loadingRef.current,
       getTooltipSeries: () => tooltipSeriesRef.current,
       getFullData: () => fullDataRef.current,
+      breakTimeGaps,
     });
-    mountedYUnitRef.current = dataset.yUnit;
+    mountedBreakGapsRef.current = breakTimeGaps;
 
     const width = container.offsetWidth || 400;
     const initialData = buildDisplayedData(dataset.data, width, xRange);
@@ -535,6 +539,7 @@ export function usePlotChart({
   }, [
     applyHighlightToChart,
     attachChartInteractions,
+    breakTimeGaps,
     buildDisplayedData,
     canDecimateViewport,
     config.xAxisMode,
@@ -574,8 +579,8 @@ export function usePlotChart({
       show: !hiddenSeries.has(index),
     }));
 
-    // Axis title / theme changes require remounting uPlot so canvas & tooltip colors update cleanly.
-    if (!chart || xAxisModeChanged || themeChanged || mountedYUnitRef.current !== dataset.yUnit) {
+    // Axis mode / gap mode / theme changes require remounting uPlot so canvas & tooltip colors update cleanly.
+    if (!chart || xAxisModeChanged || themeChanged || mountedBreakGapsRef.current !== breakTimeGaps) {
       const prevX =
         chart && themeChanged && manualViewportRef.current.x &&
         typeof chart.scales.x.min === 'number' && typeof chart.scales.x.max === 'number'
@@ -614,10 +619,12 @@ export function usePlotChart({
     }
 
     if (diff.kind === 'pureAdd') {
+      const shouldBreakGaps = breakTimeGaps && config.xAxisMode === 'timestamp';
       diff.added.forEach((sig, offset) => {
         chart.addSeries(buildPlotSeriesOption(
           dataset.series[diff.addedAt + offset],
           sig.show,
+          shouldBreakGaps,
         ), diff.addedAt + offset + 1);
       });
     } else if (diff.kind === 'pureDel') {
@@ -663,6 +670,7 @@ export function usePlotChart({
     seriesSignaturesRef.current = nextSignatures;
   }, [
     applyHighlightToChart,
+    breakTimeGaps,
     buildDisplayedData,
     config.followingViewWidthSec,
     config.xAxisMode,

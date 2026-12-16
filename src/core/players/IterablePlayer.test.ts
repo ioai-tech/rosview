@@ -2465,4 +2465,95 @@ describe('IterablePlayer frame-priority reads and the window gate', () => {
       globalThis.cancelAnimationFrame = oldCancelAnimationFrame;
     }
   });
+
+  it('drops out-of-order stale-topic backfills older than the last delivered frame so video never rewinds', async () => {
+    let now = 0;
+    let nextRafId = 1;
+    const oldPerformanceNow = performance.now;
+    const oldRequestAnimationFrame = globalThis.requestAnimationFrame;
+    const oldCancelAnimationFrame = globalThis.cancelAnimationFrame;
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    Object.defineProperty(performance, 'now', { configurable: true, value: () => now });
+    globalThis.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    globalThis.cancelAnimationFrame = vi.fn((id: number) => {
+      rafCallbacks.delete(id);
+    });
+
+    const source = makeSource([]);
+    const runNextRaf = () => {
+      const id = Math.min(...rafCallbacks.keys());
+      const cb = rafCallbacks.get(id);
+      rafCallbacks.delete(id);
+      cb?.(now);
+    };
+
+    let releaseSlowBackfill: ((msgs: ReturnType<typeof makeImageMessageAt>[]) => void) | undefined;
+    let batchCount = 0;
+    vi.mocked(source.getMessageCursor).mockResolvedValue({
+      nextBatch: vi.fn(async () => {
+        batchCount++;
+        if (batchCount === 1) return [];
+        if (batchCount === 2) return [makeImageMessageAt(3)];
+        return [];
+      }),
+      end: vi.fn(async () => undefined),
+    } as never);
+
+    const player = new IterablePlayer(source);
+    const deliveredSecs: number[] = [];
+    try {
+      await player.initialize({});
+      player.registerHighFrequencyConsumer('Image!1:image-main', {
+        topic: TOPIC,
+        panelId: 'Image!1',
+        lane: 'video',
+        mode: 'latest',
+        onLatestMessage: (msg) => {
+          deliveredSecs.push(msg.receiveTime.sec);
+        },
+      });
+      await flushAsyncWork();
+      deliveredSecs.length = 0;
+
+      // Replace backfill with a slow promise that resolves to an older frame (t=1s).
+      vi.mocked(source.getBackfillMessages).mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            releaseSlowBackfill = resolve;
+          }),
+      );
+
+      player.play();
+      // Tick 1 at t=2s: no prefetch in flight yet when stale refresh runs, so slow backfill starts for t=1s.
+      now = 2_000;
+      runNextRaf();
+      await flushAsyncWork();
+
+      // Tick 2 at t=3.5s: playback cursor delivers newer frame at t=3s.
+      now = 3_500;
+      runNextRaf();
+      await flushAsyncWork();
+      now = 3_600;
+      runNextRaf();
+      await flushAsyncWork();
+
+      expect(deliveredSecs).toContain(3);
+
+      // Now the slow stale backfill resolves with the older frame (t=1s) — must be dropped!
+      releaseSlowBackfill?.([makeImageMessageAt(1)]);
+      await flushAsyncWork();
+
+      expect(deliveredSecs[deliveredSecs.length - 1]).toBe(3);
+      expect(deliveredSecs).not.toContain(1);
+    } finally {
+      player.close();
+      Object.defineProperty(performance, 'now', { configurable: true, value: oldPerformanceNow });
+      globalThis.requestAnimationFrame = oldRequestAnimationFrame;
+      globalThis.cancelAnimationFrame = oldCancelAnimationFrame;
+    }
+  });
 });

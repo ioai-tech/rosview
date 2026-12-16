@@ -18,7 +18,7 @@ import { getPanelTypeFromId } from '@/features/panels/framework';
 import { buildDefaultRosFoxgloveLayoutData } from '@/features/layout/autoLayout/applyDefaultRosDockLayout';
 
 describe('buildDefaultRosFoxgloveLayoutData', () => {
-  it('lays out six cameras as 3x2, then Pose + 3D + a Plot per JointState topic, then a thin Raw Messages strip', () => {
+  it('lays out six cameras as 3x2, then Pose + 3D, then a single Plot paired 50/50 with Raw Messages', () => {
     const topics: TopicInfo[] = [
       { name: '/camera/left/color/a/compressed', type: 'sensor_msgs/msg/CompressedImage' },
       { name: '/camera/left/depth/z/compressed', type: 'sensor_msgs/msg/CompressedImage' },
@@ -33,10 +33,7 @@ describe('buildDefaultRosFoxgloveLayoutData', () => {
 
     const data = buildDefaultRosFoxgloveLayoutData(topics, { webgl: true });
     const root = data.layout as FoxgloveMosaicSplit;
-    // Raw Messages is a thin strip under everything else.
     expect(root.direction).toBe('column');
-    expect(root.splitPercentage).toBeGreaterThan(80);
-    expect(getPanelTypeFromId(root.second as string)).toBe('RawMessages');
 
     const imported = importFoxgloveLayout(data, { unavailableComponent: 'Unavailable' });
     const byType = (type: string) => Object.values(imported.panelStates).filter((snap) => snap.type === type);
@@ -48,20 +45,27 @@ describe('buildDefaultRosFoxgloveLayoutData', () => {
     const poseConfig = byType('Pose')[0]?.config as { topics?: Array<{ topic: string }> };
     expect(poseConfig.topics?.map((entry) => entry.topic)).toEqual(['/io/pose/left', '/io/pose/right']);
 
-    // 3 x 2 camera grid: two rows of three, colour streams before depth.
-    const main = root.first as FoxgloveMosaicSplit;
-    const firstRow = main.first;
-    const secondRow = (main.second as FoxgloveMosaicSplit).first;
+    // 4 rows stacked vertically: color cameras, depth cameras, Pose+3D, Plot+RawMessages (50/50).
     const rowTypes = (node: FoxgloveMosaicNode) => collectMosaicPanelIds(node).map((id) => getPanelTypeFromId(id));
+    const firstRow = root.first;
+    const afterFirst = root.second as FoxgloveMosaicSplit;
+    const secondRow = afterFirst.first;
+    const afterSecond = afterFirst.second as FoxgloveMosaicSplit;
+    const thirdRow = afterSecond.first;
+    const fourthRow = afterSecond.second as FoxgloveMosaicSplit;
     expect(rowTypes(firstRow)).toEqual(['Image', 'Image', 'Image']);
     expect(rowTypes(secondRow)).toEqual(['Image', 'Image', 'Image']);
+    expect(rowTypes(thirdRow)).toEqual(['Pose', '3D']);
+    expect(fourthRow.direction).toBe('row');
+    expect(fourthRow.splitPercentage).toBeUndefined();
+    expect(rowTypes(fourthRow)).toEqual(['Plot', 'RawMessages']);
     const imageTopics = (node: FoxgloveMosaicNode) =>
       collectMosaicPanelIds(node).map((id) => (data.configById[id] as { topic: string }).topic);
     expect(imageTopics(firstRow).every((topic) => topic.includes('/color/'))).toBe(true);
     expect(imageTopics(secondRow).every((topic) => topic.includes('/depth/'))).toBe(true);
   });
 
-  it('dual-arm teleop rig with generic names: cameras, joint and IMU plots, 3D only with TF and WebGL', () => {
+  it('dual-arm teleop rig with multiple JointState and IMU topics creates only one measured Plot paired 50/50 with RawMessages', () => {
     const topics: TopicInfo[] = [
       { name: '/camera/head/image_raw/compressed', type: 'sensor_msgs/msg/CompressedImage' },
       { name: '/camera/left_wrist/image_raw/compressed', type: 'sensor_msgs/msg/CompressedImage' },
@@ -78,16 +82,59 @@ describe('buildDefaultRosFoxgloveLayoutData', () => {
     const withGl = buildDefaultRosFoxgloveLayoutData(topics, { webgl: true });
     expect(types(withGl).filter((t) => t === 'Image')).toHaveLength(3);
     expect(types(withGl).filter((t) => t === '3D')).toHaveLength(1);
-    // joint_states, gripper/joint_states, joint_cmd + one IMU plot.
-    expect(types(withGl).filter((t) => t === 'Plot')).toHaveLength(4);
+    expect(types(withGl).filter((t) => t === 'Plot')).toHaveLength(1);
+    expect(types(withGl).filter((t) => t === 'RawMessages')).toHaveLength(1);
 
     const plotConfigs = Object.entries(withGl.configById)
       .filter(([id]) => getPanelTypeFromId(id) === 'Plot')
       .map(([, config]) => config as { series: Array<{ topic: string; path: string }> });
-    const joint = plotConfigs.find((c) => c.series[0].topic === '/joint_states');
-    expect(joint?.series.map((entry) => entry.path)).toEqual(['position[:]']);
-    const imu = plotConfigs.find((c) => c.series[0].topic === '/imu/data');
-    expect(imu?.series.map((entry) => entry.path)).toEqual([
+    expect(plotConfigs).toHaveLength(1);
+    expect(plotConfigs[0].series[0].topic).toBe('/joint_states');
+    expect(plotConfigs[0].series.map((entry) => entry.path)).toEqual(['position[:]']);
+
+    const withoutGl = buildDefaultRosFoxgloveLayoutData(topics, { webgl: false });
+    expect(types(withoutGl)).not.toContain('3D');
+    expect(types(withoutGl).filter((t) => t === 'Plot')).toHaveLength(1);
+  });
+
+  it('robot recording with four JointState topics lays out camera row above a 50/50 Plot + RawMessages row', () => {
+    const topics: TopicInfo[] = [
+      { name: '/camera1/image_raw/compressed', type: 'sensor_msgs/CompressedImage' },
+      { name: 'io_teleop/joint_states', type: 'sensor_msgs/JointState' },
+      { name: 'io_teleop/joint_cmd', type: 'sensor_msgs/JointState' },
+      { name: '/io_teleop/joint_cmd_finger_left', type: 'sensor_msgs/JointState' },
+      { name: '/io_teleop/joint_cmd_finger_right', type: 'sensor_msgs/JointState' },
+      { name: 'io_teleop/target_ee_poses', type: 'geometry_msgs/PoseArray' },
+      { name: 'io_teleop/robot_info', type: 'std_msgs/msg/String' },
+    ];
+    const data = buildDefaultRosFoxgloveLayoutData(topics, { webgl: true });
+    const root = data.layout as FoxgloveMosaicSplit;
+    expect(root.direction).toBe('column');
+    expect(getPanelTypeFromId(root.first as string)).toBe('Image');
+
+    const bottomRow = root.second as FoxgloveMosaicSplit;
+    expect(bottomRow.direction).toBe('row');
+    expect(bottomRow.splitPercentage).toBeUndefined();
+    expect(getPanelTypeFromId(bottomRow.first as string)).toBe('Plot');
+    expect(getPanelTypeFromId(bottomRow.second as string)).toBe('RawMessages');
+
+    const plotConfig = data.configById[bottomRow.first as string] as { series: Array<{ topic: string; path: string }> };
+    expect(plotConfig.series[0]?.topic).toBe('io_teleop/joint_states');
+    expect(plotConfig.series[0]?.path).toBe('position[:]');
+  });
+
+  it('falls back to a single IMU Plot paired 50/50 with RawMessages when no JointState or LowState exists', () => {
+    const topics: TopicInfo[] = [
+      { name: '/camera/front/image_raw/compressed', type: 'sensor_msgs/msg/CompressedImage' },
+      { name: '/imu/data', type: 'sensor_msgs/msg/Imu' },
+      { name: '/imu/aux', type: 'sensor_msgs/msg/Imu' },
+    ];
+    const data = buildDefaultRosFoxgloveLayoutData(topics, { webgl: false });
+    const plotEntries = Object.entries(data.configById).filter(([id]) => getPanelTypeFromId(id) === 'Plot');
+    expect(plotEntries).toHaveLength(1);
+    const imu = plotEntries[0][1] as { series: Array<{ topic: string; path: string }> };
+    expect(imu.series[0]?.topic).toBe('/imu/data');
+    expect(imu.series.map((entry) => entry.path)).toEqual([
       'angular_velocity.x',
       'angular_velocity.y',
       'angular_velocity.z',
@@ -95,9 +142,6 @@ describe('buildDefaultRosFoxgloveLayoutData', () => {
       'linear_acceleration.y',
       'linear_acceleration.z',
     ]);
-
-    const withoutGl = buildDefaultRosFoxgloveLayoutData(topics, { webgl: false });
-    expect(types(withoutGl)).not.toContain('3D');
   });
 
   it('no 3D grid for joint states alone, even with WebGL', () => {
@@ -247,7 +291,7 @@ describe('buildDefaultRosFoxgloveLayoutData', () => {
     ]);
   });
 
-  it('teleop RGB-D recording: one camera row, then Plots for LowState and the hand, no 3D without TF or pose', () => {
+  it('teleop RGB-D recording: one camera row, then a single LowState Plot paired 50/50 with RawMessages, no 3D without TF or pose', () => {
     const topics: TopicInfo[] = [
       { name: '/record/camera/head/rgb', type: 'sensor_msgs/msg/Image' },
       { name: '/record/camera/head/depth', type: 'sensor_msgs/msg/Image' },
@@ -262,10 +306,10 @@ describe('buildDefaultRosFoxgloveLayoutData', () => {
 
     const rowTypes = (node: FoxgloveMosaicNode) =>
       collectMosaicPanelIds(node).map((id) => getPanelTypeFromId(id));
-    const main = root.first as FoxgloveMosaicSplit;
-    expect(main.direction).toBe('column');
-    expect(rowTypes(main.first)).toEqual(['Image', 'Image']);
-    expect(rowTypes(main.second)).toEqual(['Plot', 'Plot']);
-    expect(rowTypes(root.second)).toEqual(['RawMessages']);
+    expect(rowTypes(root.first)).toEqual(['Image', 'Image']);
+    const bottomRow = root.second as FoxgloveMosaicSplit;
+    expect(bottomRow.direction).toBe('row');
+    expect(bottomRow.splitPercentage).toBeUndefined();
+    expect(rowTypes(bottomRow)).toEqual(['Plot', 'RawMessages']);
   });
 });

@@ -508,11 +508,133 @@ export interface PlotChartBuildContext {
   getTooltipSeries?: () => PlotTooltipSeries[];
   /** Full-resolution aligned data used for accurate hover readouts when canvas is decimated. */
   getFullData?: () => uPlot.AlignedData;
+  /**
+   * When true (progressive/passive remote streaming), break lines across unloaded
+   * time gaps and render crisp point markers for isolated single-sample segments
+   * (e.g. paused open or right after a paused seek).
+   */
+  breakTimeGaps?: boolean;
 }
 
 export type PlotUplotOptions = Omit<uPlot.Options, 'width' | 'height'>;
 
-export function buildPlotSeriesOption(series: PlotRuntimeSeries, show: boolean): uPlot.Series {
+const MIN_TIME_GAP_SEC = 0.75;
+const TIME_GAP_MULTIPLIER = 6;
+const GAP_ESTIMATE_SAMPLE_LIMIT = 64;
+
+/**
+ * Estimate the time delta (seconds) above which consecutive samples belong to
+ * separate loaded playback segments rather than a continuous stream.
+ */
+export function estimateTimeGapThresholdSec(xs: ArrayLike<number>): number {
+  const n = xs.length;
+  if (n < 3) return 1;
+  const deltas: number[] = [];
+  const step = Math.max(1, Math.floor((n - 1) / GAP_ESTIMATE_SAMPLE_LIMIT));
+  for (let i = 1; i < n && deltas.length < GAP_ESTIMATE_SAMPLE_LIMIT; i += step) {
+    const dt = xs[i] - xs[i - 1];
+    if (Number.isFinite(dt) && dt > 1e-6) {
+      deltas.push(dt);
+    }
+  }
+  if (deltas.length === 0) return 1;
+  deltas.sort((a, b) => a - b);
+  const median = deltas[Math.floor(deltas.length / 2)] ?? 0;
+  return Math.max(median * TIME_GAP_MULTIPLIER, MIN_TIME_GAP_SEC);
+}
+
+/**
+ * Compute uPlot pixel gap intervals between consecutive non-null samples whose
+ * timestamp jump exceeds the loaded-segment threshold, while still bridging
+ * minor multi-series alignment nulls inside continuous segments.
+ */
+export function computePlotTimeGaps(
+  u: uPlot,
+  seriesIdx: number,
+  idx0: number,
+  idx1: number,
+): uPlot.Series.Gaps {
+  const xs = u.data[0];
+  const ys = u.data[seriesIdx];
+  if (!xs || !ys || xs.length < 2) return [];
+  const threshold = estimateTimeGapThresholdSec(xs);
+  const gaps: uPlot.Series.Gaps = [];
+  const start = Math.max(0, idx0);
+  const end = Math.min(xs.length - 1, idx1);
+  let prevIdx = -1;
+  for (let i = start; i <= end; i++) {
+    const y = ys[i];
+    if (typeof y !== 'number' || !Number.isFinite(y)) continue;
+    if (prevIdx >= 0 && xs[i] - xs[prevIdx] > threshold) {
+      const fromPx = Math.round(u.valToPos(xs[prevIdx], 'x', true));
+      const toPx = Math.round(u.valToPos(xs[i], 'x', true));
+      if (toPx > fromPx) {
+        uPlot.addGap(gaps, fromPx, toPx);
+      }
+    }
+    prevIdx = i;
+  }
+  return gaps;
+}
+
+/**
+ * Return indices of isolated points (no adjacent non-null neighbor within the
+ * segment gap threshold) so single-sample paused/seek states remain visible
+ * without adding dots to continuous curves.
+ */
+export function findIsolatedPointIndices(
+  xs: ArrayLike<number>,
+  ys: ArrayLike<number | null | undefined>,
+): number[] | null {
+  const n = xs.length;
+  if (n === 0) return null;
+  const threshold = estimateTimeGapThresholdSec(xs);
+  const isolated: number[] = [];
+  let prevIdx = -1;
+  let currIdx = -1;
+  for (let i = 0; i < n; i++) {
+    const y = ys[i];
+    if (typeof y !== 'number' || !Number.isFinite(y)) continue;
+    if (currIdx >= 0) {
+      const leftGap = prevIdx < 0 || xs[currIdx] - xs[prevIdx] > threshold;
+      const rightGap = xs[i] - xs[currIdx] > threshold;
+      if (leftGap && rightGap) isolated.push(currIdx);
+    }
+    prevIdx = currIdx;
+    currIdx = i;
+  }
+  if (currIdx >= 0) {
+    const leftGap = prevIdx < 0 || xs[currIdx] - xs[prevIdx] > threshold;
+    if (leftGap) isolated.push(currIdx);
+  }
+  return isolated.length > 0 ? isolated : null;
+}
+
+export function buildPlotSeriesOption(
+  series: PlotRuntimeSeries,
+  show: boolean,
+  breakTimeGaps = false,
+): uPlot.Series {
+  if (breakTimeGaps) {
+    return {
+      label: series.label,
+      stroke: series.color,
+      width: series.lineSize,
+      show,
+      points: {
+        show: false,
+        size: 5,
+        filter: (u, seriesIdx) => {
+          const xs = u.data[0];
+          const ys = u.data[seriesIdx];
+          return xs && ys ? findIsolatedPointIndices(xs, ys) : null;
+        },
+      },
+      dash: series.lineStyle === 'dashed' ? [6, 4] : undefined,
+      spanGaps: false,
+      gaps: (u, seriesIdx, idx0, idx1) => computePlotTimeGaps(u, seriesIdx, idx0, idx1),
+    };
+  }
   return {
     label: series.label,
     stroke: series.color,
@@ -582,10 +704,21 @@ export function createPlotUplotOptions(
   hiddenSeries: Set<number>,
   ctx: PlotChartBuildContext,
 ): PlotUplotOptions {
-  const { colors, xAxisMode, xRange, logStart, getCurrentTimeSec, panelId, getTooltipSeries, getFullData } = ctx;
+  const {
+    colors,
+    xAxisMode,
+    xRange,
+    logStart,
+    getCurrentTimeSec,
+    panelId,
+    getTooltipSeries,
+    getFullData,
+    breakTimeGaps = false,
+  } = ctx;
 
   const useRelativeTimeAxis = xAxisMode === 'timestamp' && logStart != null;
   const logStartSec = useRelativeTimeAxis ? timeToSec(logStart) : undefined;
+  const shouldBreakTimeGaps = breakTimeGaps && xAxisMode === 'timestamp';
 
   const xAxisValues =
     useRelativeTimeAxis
@@ -604,7 +737,7 @@ export function createPlotUplotOptions(
     series: [
       { label: dataset.xLabel },
       ...dataset.series.map((series, index) =>
-        buildPlotSeriesOption(series, !hiddenSeries.has(index)),
+        buildPlotSeriesOption(series, !hiddenSeries.has(index), shouldBreakTimeGaps),
       ),
     ],
     axes: [
@@ -621,11 +754,8 @@ export function createPlotUplotOptions(
         grid: { show: true, stroke: colors.gridStroke, width: 1 },
         ticks: { show: true, stroke: colors.tickStroke, width: 1 },
         stroke: colors.axisStroke,
-        size: dataset.yUnit ? 56 : 48,
+        size: 48,
         font: '10px ui-sans-serif, system-ui, sans-serif',
-        ...(dataset.yUnit
-          ? { label: dataset.yUnit, labelSize: 14, labelFont: '10px ui-sans-serif, system-ui, sans-serif' }
-          : {}),
       },
     ],
     cursor: {

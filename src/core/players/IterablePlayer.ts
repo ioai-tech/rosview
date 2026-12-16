@@ -384,15 +384,15 @@ export class IterablePlayer implements Player {
     return Array.from(new Set([...this._subscriberIdsByTopic.keys(), ...this._highFrequencyConsumersByTopic.keys()]));
   }
 
-  private _hasOrderedVideoConsumers(): boolean {
+  private _hasVideoConsumers(): boolean {
     for (const consumer of this._highFrequencyConsumersById.values()) {
-      if (consumer.mode === "all") return true;
+      if (consumer.lane === "video" || consumer.mode === "all") return true;
     }
     return false;
   }
 
   private _syncBackgroundReadGate(): void {
-    const playingVideo = this._isPlaying && !this._pageSuspended && this._hasOrderedVideoConsumers();
+    const playingVideo = this._isPlaying && !this._pageSuspended && this._hasVideoConsumers();
     this._backgroundReads.setPlaybackActive(playingVideo);
     this._backgroundReads.setPlaybackPriority(
       playingVideo &&
@@ -403,6 +403,10 @@ export class IterablePlayer implements Player {
 
   private _isOrderedHighFrequencyTopic(topic: string): boolean {
     return this._highFrequencyConsumersByTopic.get(topic)?.some((consumer) => consumer.mode === "all") === true;
+  }
+
+  private _isVideoHighFrequencyTopic(topic: string): boolean {
+    return this._highFrequencyConsumersByTopic.get(topic)?.some((consumer) => consumer.lane === "video") === true;
   }
 
   private _latestOnlyHighFrequencyTopics(): string[] {
@@ -1815,6 +1819,12 @@ export class IterablePlayer implements Player {
       // during a brief read stall delivers a stray P-frame past a gap, breaking
       // the decoder's reference chain and triggering a 6-panel bootstrap storm.
       if (this._isOrderedHighFrequencyTopic(topic)) return false;
+      // While the playback cursor is already buffering or prefetching, skip extra
+      // backfill reads for video cameras so they do not contend with playback or
+      // race older frames against incoming live batches.
+      if ((this._isBuffering || this._prefetchPromise != undefined) && this._isVideoHighFrequencyTopic(topic)) {
+        return false;
+      }
       const lastNs = this._topicLastMessageNs.get(topic);
       if (lastNs == null) return true;
       return nowNs - lastNs > this._staleThresholdNsForTopic(topic);
@@ -2008,11 +2018,11 @@ export class IterablePlayer implements Player {
   }
 
   /**
-   * Drop messages whose receive time matches the most-recently distributed
-   * message on the same topic. This prevents "stale/empty-batch" backfills
-   * from re-publishing latched messages (e.g. `/robot_description`,
-   * `/tf_static`) that never actually change – those were forcing full
-   * downstream rebuilds every ~200 ms during long playback.
+   * Drop messages whose receive time is at or before the most-recently distributed
+   * message on the same topic. This prevents async stale-topic backfills from
+   * re-publishing latched messages (e.g. `/robot_description`, `/tf_static`) or
+   * rewinding video/sensor panels backward when playback advances while a backfill
+   * read is still in flight.
    */
   private _filterAlreadyDeliveredMessages(
     messages: MessageEvent[],
@@ -2022,7 +2032,7 @@ export class IterablePlayer implements Player {
     for (const msg of messages) {
       const msgNs = toNano(msg.receiveTime);
       const lastNs = this._topicLastMessageNs.get(msg.topic);
-      if (lastNs != null && msgNs === lastNs) continue;
+      if (lastNs != null && msgNs <= lastNs) continue;
       out.push(msg);
     }
     return out;

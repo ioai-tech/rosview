@@ -103,12 +103,28 @@ export function decimateAlignedData(
   const outX: number[] = [];
   const outYs: Array<Array<number | null>> = Array.from({ length: seriesCount }, () => []);
 
-  for (let b = 0; b < buckets; b++) {
-    const bFrom = from + Math.floor((b * sliceLen) / buckets);
-    const bTo = from + Math.floor(((b + 1) * sliceLen) / buckets);
-    if (bTo <= bFrom) continue;
-    const bLast = bTo - 1;
+  const dataStart = x[from];
+  const dataEnd = x[to - 1];
+  const xStart = xMin != null && Number.isFinite(xMin) ? xMin : dataStart;
+  const xEnd = xMax != null && Number.isFinite(xMax) ? xMax : dataEnd;
+  const xSpan = xEnd > xStart ? xEnd - xStart : dataEnd - dataStart;
+  const originX = xEnd > xStart ? xStart : dataStart;
 
+  const emitBucket = (bFrom: number, bTo: number): void => {
+    const count = bTo - bFrom;
+    if (count <= 0) return;
+    if (count <= 4) {
+      for (let i = bFrom; i < bTo; i++) {
+        outX.push(x[i]);
+        for (let s = 0; s < seriesCount; s++) {
+          const v = (data[s + 1] as ArrayLike<number | null | undefined>)[i];
+          outYs[s].push(typeof v === 'number' && Number.isFinite(v) ? v : null);
+        }
+      }
+      return;
+    }
+
+    const bLast = bTo - 1;
     const x0 = x[bFrom];
     const x1 = x[bFrom + Math.floor((bLast - bFrom) / 3)];
     const x2 = x[bFrom + Math.floor((2 * (bLast - bFrom)) / 3)];
@@ -143,6 +159,35 @@ export function decimateAlignedData(
       const lastVal = typeof lastRaw === 'number' && Number.isFinite(lastRaw) ? lastRaw : null;
       const [loVal, hiVal] = minAt <= maxAt ? [min, max] : [max, min];
       outYs[s].push(firstVal, loVal, hiVal, lastVal);
+    }
+  };
+
+  if (xSpan > 0 && Number.isFinite(xSpan)) {
+    // Group samples by viewport pixel column so discontinuous loaded segments separated
+    // by an unloaded gap never share a bucket or smear values across the gap.
+    let i = from;
+    while (i < to) {
+      const bucketIdx = Math.min(
+        buckets - 1,
+        Math.max(0, Math.floor(((x[i] - originX) / xSpan) * buckets)),
+      );
+      let j = i + 1;
+      while (j < to) {
+        const nextIdx = Math.min(
+          buckets - 1,
+          Math.max(0, Math.floor(((x[j] - originX) / xSpan) * buckets)),
+        );
+        if (nextIdx !== bucketIdx) break;
+        j++;
+      }
+      emitBucket(i, j);
+      i = j;
+    }
+  } else {
+    for (let b = 0; b < buckets; b++) {
+      const bFrom = from + Math.floor((b * sliceLen) / buckets);
+      const bTo = from + Math.floor(((b + 1) * sliceLen) / buckets);
+      emitBucket(bFrom, bTo);
     }
   }
 

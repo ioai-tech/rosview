@@ -7,59 +7,35 @@ import { fileURLToPath } from 'node:url';
 import { waitForRosviewReady } from './helpers/rosview';
 
 /**
- * A teleop recording over a link: three cameras and the joints share every chunk, so a Plot's
- * window (+/- 30 s, here the whole recording) costs most of the file. The plots must show the
- * shape of the whole window early, after a small part of the file, not fill it left to right.
- *
- * The server delivers an exact byte budget and then holds every response; the test waits until
- * the plots hold all they can from those bytes and judges the data they hold (`data-x-gap`: the
- * widest stretch of the window without a point, from the plot's dataset). So neither the host's
- * speed nor when the chart repaints matters.
+ * A remote range-backed recording must not trigger background Range request storms for the Plot
+ * panel. Paused open reads only the initial frame; playing and seeking passively plot whichever
+ * segments playback loads, without downloading unloaded portions of the file.
  */
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SECONDS = 12;
 const JPEG_KIB = 40;
-/** Two budgets: an eighth of the file, then a quarter. */
-const SHARES = [0.125, 0.25];
-/** After a quarter of the file: no stretch of the window without a point wider than this share. */
-const MAX_GAP = 0.3;
 
 test.describe.configure({ mode: 'serial', timeout: 120_000 });
 
-type PlotData = { points: number; gap: number };
+type LogEntry = { start: number; end: number };
 
 let dir: string;
 let server: ChildProcess;
 let origin: string;
 let fileSize: number;
 
-async function plots(page: Page): Promise<PlotData[]> {
-  return page.evaluate(() =>
-    [...document.querySelectorAll('[data-testid="plot-chart"]')].map((el) => ({
-      points: Number(el.getAttribute('data-point-count') ?? 0),
-      gap: Number(el.getAttribute('data-x-gap') ?? 1),
-    })),
-  );
+async function rangeLog(): Promise<LogEntry[]> {
+  return (await (await fetch(`${origin}/__log`)).json()) as LogEntry[];
 }
 
-/** Lets the server send up to `total` body bytes in all, then waits until the plots stop changing. */
-async function deliverAndSettle(page: Page, total: number): Promise<PlotData[]> {
-  const { sent } = (await (await fetch(`${origin}/__budget`)).json()) as { sent: number };
-  await fetch(`${origin}/__budget?bytes=${Math.max(0, total - sent)}`, { method: 'PUT' });
-  let last = '';
-  let quietSince = Date.now();
-  for (;;) {
-    await page.waitForTimeout(250);
-    const budget = (await (await fetch(`${origin}/__budget`)).json()) as { remaining: number };
-    const now = await plots(page);
-    const key = JSON.stringify(now);
-    if (key !== last || budget.remaining > 0) {
-      last = key;
-      quietSince = Date.now();
-    } else if (Date.now() - quietSince >= 2_000) {
-      return now;
-    }
-  }
+function requestedBytes(log: LogEntry[]): number {
+  return log.reduce((n, r) => n + (r.end - r.start + 1), 0);
+}
+
+async function plotPoints(page: Page): Promise<number> {
+  return page.evaluate(() =>
+    Number(document.querySelector('[data-testid="plot-chart"]')?.getAttribute('data-point-count') ?? 0),
+  );
 }
 
 test.beforeAll(async () => {
@@ -86,31 +62,33 @@ test.afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('remote plots show the full recording range after a quarter of the file, and fill in from there', async ({ page }) => {
-  await fetch(`${origin}/__budget?bytes=${Math.round(fileSize * SHARES[0])}`, { method: 'PUT' });
+test('remote plot avoids background Range storms and passively renders loaded playback segments', async ({ page }) => {
+  await fetch(`${origin}/__log`, { method: 'DELETE' });
   await page.goto(`/?url=${encodeURIComponent(`${origin}/robot.mcap`)}`);
   await waitForRosviewReady(page);
-  // The auto layout's plots (two JointState topics and the Imu) stream the full recording range.
-  await expect.poll(() => page.getByTestId('plot-chart').count(), { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
-  await expect(page.getByTestId('plot-window-hint')).toHaveCount(0);
 
-  const stages: PlotData[][] = [];
-  for (const share of SHARES) stages.push(await deliverAndSettle(page, Math.round(fileSize * share)));
-  await fetch(`${origin}/__budget`, { method: 'DELETE' });
-  console.log(
-    stages
-      .map((plotsAt, i) => `${SHARES[i] * 100}% of ${(fileSize / 1e6).toFixed(1)} MB: gaps ${plotsAt.map((p) => p.gap.toFixed(2)).join(', ')}; points ${plotsAt.map((p) => p.points).join(', ')}`)
-      .join('\n'),
-  );
+  await expect(page.getByTestId('plot-chart')).toHaveCount(1, { timeout: 30_000 });
+  await expect.poll(() => plotPoints(page), { timeout: 30_000 }).toBeGreaterThan(0);
 
-  const [first, second] = stages;
-  expect(second.length).toBeGreaterThanOrEqual(2);
-  expect(first.length).toBe(second.length);
-  second.forEach((plot, i) => {
-    // Progressive: points after an eighth, more after a quarter.
-    expect(first[i].points).toBeGreaterThan(0);
-    expect(plot.points).toBeGreaterThan(first[i].points);
-    // Spread: after a quarter of the file the points span the whole window.
-    expect(plot.gap).toBeLessThanOrEqual(MAX_GAP);
-  });
+  // Stay paused: Range activity must settle at a small fraction of the file (no background plot scan).
+  await page.waitForTimeout(2_500);
+  const pausedLog = await rangeLog();
+  const pausedBytes = requestedBytes(pausedLog);
+  expect(pausedBytes).toBeLessThan(fileSize * 0.25);
+
+  const initialPoints = await plotPoints(page);
+
+  // Play briefly, then pause: plot accumulates the played segment.
+  await page.getByRole('button', { name: 'Play playback' }).click();
+  await page.waitForTimeout(1_500);
+  await page.getByRole('button', { name: 'Pause playback' }).click();
+
+  await expect.poll(() => plotPoints(page), { timeout: 15_000 }).toBeGreaterThan(initialPoints * 5);
+  const afterPlayPoints = await plotPoints(page);
+
+  // Seek to ~75% of the recording while paused: adds the seeked backfill point without loading the middle.
+  const track = page.getByTestId('playback-track');
+  const box = (await track.boundingBox())!;
+  await track.click({ position: { x: box.width * 0.75, y: box.height / 2 } });
+  await expect.poll(() => plotPoints(page), { timeout: 15_000 }).toBeGreaterThan(afterPlayPoints);
 });

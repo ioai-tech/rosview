@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { timeToSec } from '@/core/analysis/timeSeries';
+import { messageBus } from '@/core/pipeline/messageBus';
 import type { Player, ReadErrorKind } from '@/core/types/player';
 import { readErrorKind } from '@/core/players/readErrorKind';
 import { useReadRetry } from '@/features/panels/common/useReadRetry';
-import type { Time } from '@/core/types/ros';
+import type { MessageEvent, Time } from '@/core/types/ros';
 import { useMessagePipelineStore } from '@/core/pipeline/store';
+import { toNano } from '@/shared/utils/time';
 import type { PlotDataset } from './datasets';
 import type { PlotConfig } from './defaults';
 import { PlotDatasetAccumulator } from './plotDatasetAccumulator';
@@ -19,7 +21,7 @@ import type { PlotDatasetWarning } from './plotWarnings';
 
 const MIN_DATASET_FLUSH_MS = 150;
 /** Coarser chart rebuild interval while playing so Plot updates never jank multi-camera video. */
-const MIN_PLAYING_DATASET_FLUSH_MS = 400;
+const MIN_PLAYING_DATASET_FLUSH_MS = 250;
 /**
  * Remote recordings longer than this duration (seconds) sample evenly-spaced single chunks
  * across `[startTime, endTime]` instead of downloading 100% of interleaved multi-camera chunks.
@@ -27,19 +29,66 @@ const MIN_PLAYING_DATASET_FLUSH_MS = 400;
  * fidelity is preserved with very few HTTP Range requests.
  */
 const REMOTE_SAMPLE_DURATION_THRESHOLD_SEC = 60;
-/**
- * Maximum number of evenly-spaced single chunks sampled across `[startTime, endTime]`
- * for long remote range-backed recordings (`spreadFocus` with duration > 60 s).
- * Kept low so remote plots never trigger frequent Range request storms.
- */
 const MAX_REMOTE_SAMPLE_PIECES = 16;
-/**
- * Maximum number of coarse contiguous pieces for short (`<= 60 s`) remote recordings.
- * Groups adjacent chunks into larger sequential reads (~2+ chunks per piece) so RangeSource
- * coalesces transfers instead of issuing fragmented per-chunk Range request storms while
- * still covering the full timeline cleanly within the first 25% of bytes.
- */
 const MAX_REMOTE_CONTIGUOUS_PIECES = 24;
+/** Bounded per-topic cache of passively observed playback messages for instant field/topic toggles. */
+const MAX_PASSIVE_CACHED_MESSAGES_PER_TOPIC = 20_000;
+const MAX_PASSIVE_CACHED_BINARY_BYTES = 4_096;
+
+const passiveHistoryByPlayer = new WeakMap<Player, Map<string, Map<string, MessageEvent>>>();
+
+function passiveMessageKey(event: MessageEvent): string {
+  const receive = toNano(event.receiveTime).toString();
+  const publish = event.publishTime ? toNano(event.publishTime).toString() : '';
+  return `${receive}|${publish}`;
+}
+
+function hasLargeBinaryPayload(value: unknown, depth = 0): boolean {
+  if (depth > 3 || value == null || typeof value !== 'object') return false;
+  if (ArrayBuffer.isView(value)) {
+    return value.byteLength > MAX_PASSIVE_CACHED_BINARY_BYTES;
+  }
+  if (value instanceof ArrayBuffer) {
+    return value.byteLength > MAX_PASSIVE_CACHED_BINARY_BYTES;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < Math.min(value.length, 4); i++) {
+      if (hasLargeBinaryPayload(value[i], depth + 1)) return true;
+    }
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (hasLargeBinaryPayload(record[key], depth + 1)) return true;
+  }
+  return false;
+}
+
+function getPassiveTopicCache(player: Player, topic: string): Map<string, MessageEvent> {
+  let byTopic = passiveHistoryByPlayer.get(player);
+  if (!byTopic) {
+    byTopic = new Map();
+    passiveHistoryByPlayer.set(player, byTopic);
+  }
+  let messages = byTopic.get(topic);
+  if (!messages) {
+    messages = new Map();
+    byTopic.set(topic, messages);
+  }
+  return messages;
+}
+
+function recordPassiveMessage(player: Player, event: MessageEvent): void {
+  if (hasLargeBinaryPayload(event.message)) return;
+  const cache = getPassiveTopicCache(player, event.topic);
+  const key = passiveMessageKey(event);
+  if (cache.has(key)) return;
+  if (cache.size >= MAX_PASSIVE_CACHED_MESSAGES_PER_TOPIC) {
+    const oldest = cache.keys().next();
+    if (!oldest.done) cache.delete(oldest.value);
+  }
+  cache.set(key, event);
+}
 
 const EMPTY_DATASET: PlotDataset = {
   xLabel: 'time',
@@ -56,6 +105,7 @@ function isAbortError(error: unknown): boolean {
 
 export interface UsePlotPanelDataArgs {
   player: Player;
+  panelId?: string;
   config: PlotConfig;
   activeTopics: string[];
   hasPlotPaths: boolean;
@@ -63,9 +113,15 @@ export interface UsePlotPanelDataArgs {
   endTime?: Time;
   randomAccessByTopic?: boolean;
   /**
-   * When true (remote range-backed recording), read the full `[startTime, endTime]`
-   * coarse-to-fine around the playhead (`readSpread`) so the full timeline takes
-   * shape after a fraction of the bytes and refines progressively.
+   * When true (remote HTTP Range-backed recording), never issue background range scans
+   * for the Plot panel. Instead, passively accumulate and render only messages already
+   * loaded and delivered by normal playback, open backfill, and seeks so playback stays
+   * uninterrupted with zero extra Range requests.
+   */
+  passiveLive?: boolean;
+  /**
+   * When true (and `passiveLive` is false), read `[startTime, endTime]` coarse-to-fine
+   * around the playhead (`readSpread`).
    */
   spreadFocus?: boolean;
 }
@@ -77,26 +133,36 @@ export interface UsePlotPanelDataResult {
   error: string | null;
   /** The known kind of `error`, for a localized message. */
   errorKind?: ReadErrorKind;
+  /** True once at least one message has been ingested for the current query. */
+  hasReceivedMessages: boolean;
 }
 
 export function usePlotPanelData({
   player,
+  panelId,
   config,
   activeTopics,
   hasPlotPaths,
   startTime,
   endTime,
   randomAccessByTopic,
+  passiveLive = false,
   spreadFocus = false,
 }: UsePlotPanelDataArgs): UsePlotPanelDataResult {
   const [dataset, setDataset] = useState<PlotDataset>(EMPTY_DATASET);
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState<PlotRangeReadProgress | null>(null);
   const [error, setError] = useState<{ message: string; kind?: ReadErrorKind } | null>(null);
+  const [hasReceivedMessages, setHasReceivedMessages] = useState(false);
   // Retry (`Player.retry()`) reads the recording again without a seek.
   const readAttempt = useReadRetry(error != null);
 
   const dataConfigKey = useMemo(() => plotDataConfigKey(config), [config]);
+  const activeTopicsKey = activeTopics.join('\0');
+  const stableActiveTopics = useMemo(
+    () => (activeTopicsKey === '' ? [] : activeTopicsKey.split('\0')),
+    [activeTopicsKey],
+  );
   const enabledSeriesKey = useMemo(() => plotEnabledSeriesKey(config), [config]);
   const seriesVisualKey = useMemo(() => plotSeriesVisualKey(config), [config]);
   const enabledSeriesIds = useMemo(() => plotEnabledSeriesIds(config), [config]);
@@ -146,12 +212,127 @@ export function usePlotPanelData({
   }, []);
 
   useEffect(() => {
-    if (!startTime || !endTime || activeTopics.length === 0 || !hasPlotPaths) {
+    if (!startTime || !endTime || stableActiveTopics.length === 0 || !hasPlotPaths) {
       setDataset(EMPTY_DATASET);
       setLoading(false);
       setProgress(null);
       setError(null);
+      setHasReceivedMessages(false);
       return;
+    }
+
+    if (passiveLive) {
+      // Passive mode for remote range-backed recordings: zero extra HTTP Range scans.
+      // Accumulate whatever playback / backfill / seeks load and render those segments.
+      setLoading(false);
+      setProgress(null);
+      setError(null);
+      lastDatasetFlushMsRef.current = 0;
+
+      const activeTopicSet = new Set(stableActiveTopics);
+      const accumulator = new PlotDatasetAccumulator(config, {
+        forceDownsample: false,
+        logStart: startTime,
+        logEnd: endTime,
+      });
+      accumulatorRef.current = accumulator;
+
+      let disposed = false;
+      let hasFlushedData = false;
+      const seenKeys = new Set<string>();
+
+      const ingestBatch = (events: MessageEvent[]): boolean => {
+        const fresh: MessageEvent[] = [];
+        for (const event of events) {
+          if (!activeTopicSet.has(event.topic)) continue;
+          recordPassiveMessage(player, event);
+          const key = `${event.topic}|${passiveMessageKey(event)}`;
+          if (seenKeys.has(key)) continue;
+          seenKeys.add(key);
+          fresh.push(event);
+        }
+        if (fresh.length === 0) return false;
+        accumulator.append(fresh);
+        return true;
+      };
+
+      const flushPassiveDataset = () => {
+        datasetFrameRef.current = null;
+        datasetTimeoutRef.current = null;
+        if (disposed) return;
+        lastDatasetFlushMsRef.current = performance.now();
+        hasFlushedData = accumulator.getMessageCount() > 0;
+        setHasReceivedMessages(hasFlushedData);
+        setDataset(accumulator.buildDataset(enabledSeriesIdsRef.current, configRef.current));
+      };
+
+      const schedulePassiveFlush = () => {
+        if (disposed || datasetFrameRef.current != null || datasetTimeoutRef.current != null) return;
+        const isPlaying = useMessagePipelineStore.getState().playerState.activeData?.isPlaying === true;
+        if (!hasFlushedData || !isPlaying) {
+          datasetFrameRef.current = requestAnimationFrame(flushPassiveDataset);
+          return;
+        }
+        const elapsedMs = performance.now() - lastDatasetFlushMsRef.current;
+        const delayMs = Math.max(0, MIN_PLAYING_DATASET_FLUSH_MS - elapsedMs);
+        datasetTimeoutRef.current = globalThis.setTimeout(() => {
+          datasetTimeoutRef.current = null;
+          datasetFrameRef.current = requestAnimationFrame(flushPassiveDataset);
+        }, delayMs);
+      };
+
+      // Seed from bounded per-player history + any message already sitting on messageBus.
+      const seed: MessageEvent[] = [];
+      for (const topic of stableActiveTopics) {
+        const cached = passiveHistoryByPlayer.get(player)?.get(topic);
+        if (cached) {
+          for (const event of cached.values()) seed.push(event);
+        }
+      }
+      if (panelId) {
+        const subBatch = messageBus.getSubscriberMessages(panelId);
+        if (subBatch) seed.push(...subBatch);
+      }
+      for (const topic of stableActiveTopics) {
+        const last = messageBus.getLastMessage(topic);
+        if (last) seed.push(last);
+      }
+      if (ingestBatch(seed)) {
+        flushPassiveDataset();
+      } else {
+        setHasReceivedMessages(false);
+        setDataset(EMPTY_DATASET);
+      }
+
+      const unsubscribes: Array<() => void> = [];
+      if (panelId) {
+        unsubscribes.push(
+          messageBus.subscribeToMessages(panelId, () => {
+            const batch = messageBus.getSubscriberMessages(panelId);
+            if (batch && batch.length > 0 && ingestBatch(batch)) {
+              schedulePassiveFlush();
+            }
+          }),
+        );
+      } else {
+        for (const topic of stableActiveTopics) {
+          unsubscribes.push(
+            messageBus.subscribeTopic(topic, () => {
+              const last = messageBus.getLastMessage(topic);
+              if (last && ingestBatch([last])) {
+                schedulePassiveFlush();
+              }
+            }),
+          );
+        }
+      }
+
+      return () => {
+        disposed = true;
+        for (const unsub of unsubscribes) unsub();
+        cancelDatasetFlush();
+        accumulatorRef.current = null;
+      };
     }
 
     const controller = new AbortController();
@@ -159,6 +340,7 @@ export function usePlotPanelData({
     setLoading(true);
     setProgress(null);
     setError(null);
+    setHasReceivedMessages(false);
     lastDatasetFlushMsRef.current = 0;
 
     const isIndexed = randomAccessByTopic !== false;
@@ -179,6 +361,7 @@ export function usePlotPanelData({
       datasetTimeoutRef.current = null;
       if (controller.signal.aborted) return;
       lastDatasetFlushMsRef.current = performance.now();
+      setHasReceivedMessages(accumulator.getMessageCount() > 0);
       setDataset(accumulator.buildDataset(enabledSeriesIdsRef.current, configRef.current));
     };
 
@@ -200,12 +383,10 @@ export function usePlotPanelData({
       player,
       start: startTime,
       end: endTime,
-      topics: activeTopics,
+      topics: stableActiveTopics,
       signal: controller.signal,
       onProgress,
       maxMessages,
-      // Remote range-backed recordings load calmly in a single lane with coarse coalesced
-      // pieces (<= 60s) or 16 evenly-spaced sampled chunks (> 60s) to avoid Range request storms.
       focus: spreadFocus
         ? (player.getCurrentTime?.() ?? useMessagePipelineStore.getState().playerState.activeData?.currentTime ?? startTime)
         : undefined,
@@ -251,12 +432,14 @@ export function usePlotPanelData({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- dataConfigKey captures data-affecting config fields
   }, [
-    activeTopics,
+    stableActiveTopics,
     dataConfigKey,
     endTime,
     hasPlotPaths,
     cancelDatasetFlush,
     onProgress,
+    panelId,
+    passiveLive,
     player,
     randomAccessByTopic,
     readAttempt,
@@ -286,5 +469,6 @@ export function usePlotPanelData({
     progress,
     error: error?.message ?? null,
     errorKind: error?.kind,
+    hasReceivedMessages,
   };
 }

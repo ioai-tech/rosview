@@ -39,6 +39,8 @@ export interface BuildPlotDatasetOptions {
 export interface PointBucket {
   series: PlotRuntimeSeries;
   points: import('@/core/analysis/timeSeries').NumericPoint[];
+  /** Optional quantized-X index for O(1) in-place deduplication during looped playback. */
+  pointIndexByX?: Map<number, number>;
   derivative: boolean;
   seriesConfigId: string;
 }

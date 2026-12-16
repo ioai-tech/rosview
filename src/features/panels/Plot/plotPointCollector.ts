@@ -73,12 +73,20 @@ export function pushPoint(
         enabled: series.enabled,
       },
       points: [],
+      pointIndexByX: new Map(),
       derivative: hasDerivativeModifier(series.path),
       seriesConfigId: series.id,
     };
     buckets.set(key, bucket);
   }
-  bucket.points.push({ x, y });
+  const qx = quantizePlotX(x);
+  const existingIdx = bucket.pointIndexByX?.get(qx);
+  if (existingIdx != null) {
+    bucket.points[existingIdx] = { x: qx, y };
+  } else {
+    bucket.pointIndexByX?.set(qx, bucket.points.length);
+    bucket.points.push({ x: qx, y });
+  }
 }
 
 /**

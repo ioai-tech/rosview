@@ -60,8 +60,19 @@ export function isHeaderStampInLogRange(
 }
 
 /**
+ * Maximum plausible difference between `header.stamp` and `receiveTime` before
+ * treating `header.stamp` as belonging to an unsynchronized clock (e.g. a robot
+ * controller clock skewed by several seconds from the recorder). Checking skew
+ * per-message against `receiveTime` prevents mid-recording flips where early
+ * messages fall back to `receiveTime` and later messages jump backward onto a
+ * skewed `header.stamp`.
+ */
+const MAX_HEADER_STAMP_SKEW_SEC = 1.5;
+
+/**
  * Resolve the timestamp used for plotting. When header stamps fall outside the
- * log window (common for unset `{sec:0,nsec:0}` stamps), fall back to receiveTime.
+ * log window (common for unset `{sec:0,nsec:0}` stamps) or diverge sharply from
+ * `receiveTime` due to an unsynchronized clock, fall back to `receiveTime`.
  */
 export function resolvePlotEventTimestamp(
   event: MessageEvent,
@@ -78,7 +89,12 @@ export function resolvePlotEventTimestamp(
   ) {
     return resolution;
   }
-  if (isHeaderStampInLogRange(resolution.time, logStart, logEnd)) {
+  const skewSec = Math.abs(timeToSec(resolution.time) - timeToSec(event.receiveTime));
+  if (
+    isHeaderStampInLogRange(resolution.time, logStart, logEnd) &&
+    Number.isFinite(skewSec) &&
+    skewSec <= MAX_HEADER_STAMP_SKEW_SEC
+  ) {
     return resolution;
   }
   return {

@@ -49,6 +49,30 @@ describe('plotDecimate', () => {
     expect(outX[outX.length - 1]).toBe(151);
     expect(outX.length).toBe(53);
   });
+
+  it('keeps discontinuous loaded segments cleanly separated across unloaded gaps', () => {
+    const x: number[] = [];
+    const y: number[] = [];
+    for (let i = 0; i <= 1000; i++) {
+      x.push(i * 0.01); // 0..10s
+      y.push(1);
+    }
+    for (let i = 0; i <= 1000; i++) {
+      x.push(60 + i * 0.01); // 60..70s
+      y.push(5);
+    }
+    const out = decimateAlignedData([x, y], 200, 0, 100);
+    const outX = out[0] as number[];
+    const outY = out[1] as Array<number | null>;
+    // Every point in the first segment stays <= 10s with value 1, and every point in the second >= 60s with value 5.
+    for (let i = 0; i < outX.length; i++) {
+      if (outX[i] <= 10.001) expect(outY[i]).toBe(1);
+      else {
+        expect(outX[i]).toBeGreaterThanOrEqual(59.999);
+        expect(outY[i]).toBe(5);
+      }
+    }
+  });
 });
 
 describe('downsampleMinMaxLast full-range preservation', () => {

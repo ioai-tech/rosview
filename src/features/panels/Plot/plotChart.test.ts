@@ -2,12 +2,16 @@ import { describe, expect, it } from 'vitest';
 import {
   clampScaleToRange,
   computeRelativeTimeSplits,
+  createPlotUplotOptions,
+  estimateTimeGapThresholdSec,
+  findIsolatedPointIndices,
   formatPlotXAxisTicks,
   formatPlotXValue,
   formatPlotYValue,
   panScale,
   pickRelativeTimeIncrement,
   zoomScaleAroundCursor,
+  type PlotChartColors,
 } from './plotChart';
 
 describe('plotChart formatting', () => {
@@ -103,5 +107,68 @@ describe('plot chart viewport helpers', () => {
       min: 0,
       max: 100,
     });
+  });
+});
+
+describe('plotChart axis and gap helpers', () => {
+  const colors: PlotChartColors = {
+    axisStroke: '#666',
+    gridStroke: '#eee',
+    tickStroke: '#ccc',
+    playheadStroke: '#f00',
+    cursorLabelText: '#000',
+    cursorLabelMutedText: '#666',
+    cursorLabelBg: '#fff',
+    cursorLabelBorder: '#ddd',
+    cursorLabelHighlightBg: '#f5f5f5',
+  };
+
+  it('omits rotated Y-axis unit label to avoid vertical text clutter and wasted horizontal width', () => {
+    const opts = createPlotUplotOptions(
+      {
+        xLabel: 'time',
+        yUnit: 'rad',
+        series: [
+          {
+            key: 's1:pos[0]',
+            label: 'joint_0',
+            color: '#3b82f6',
+            lineStyle: 'solid',
+            lineSize: 1.5,
+            enabled: true,
+            unit: 'rad',
+          },
+        ],
+        data: [[0, 1], [0.1, 0.2]],
+        pointCount: 2,
+        sampleRatio: 1,
+        warnings: [],
+      },
+      new Set(),
+      {
+        panelId: 'plot-1',
+        xAxisMode: 'timestamp',
+        getCurrentTimeSec: () => 0,
+        colors,
+      },
+    );
+
+    const yAxis = opts.axes?.[1];
+    expect(yAxis?.label).toBeUndefined();
+    expect(yAxis?.size).toBe(48);
+  });
+
+  it('estimates gap threshold from sample cadence and flags only isolated single-point segments', () => {
+    // 100 Hz continuous segment + isolated seek point at 60s
+    const xs = [0, 0.01, 0.02, 0.03, 0.04, 60];
+    const ys = [1, 1.1, 1.2, 1.3, 1.4, 2.0];
+    expect(estimateTimeGapThresholdSec(xs)).toBeCloseTo(0.75, 5);
+    expect(findIsolatedPointIndices(xs, ys)).toEqual([5]);
+
+    // Single paused-open point is flagged so it renders visibly
+    expect(findIsolatedPointIndices([0], [1.5])).toEqual([0]);
+
+    // Pure continuous segment has no isolated points
+    expect(findIsolatedPointIndices([0, 0.01, 0.02], [1, 1.1, 1.2])).toBeNull();
   });
 });
