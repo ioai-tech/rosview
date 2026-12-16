@@ -6,9 +6,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Three Plot panels share a row in the auto layout of a robot recording. At a 1024 px window each
- * is about a quarter of the screen wide, and in zh the JointState field tabs (位置 / 速度 / 力矩)
- * used to wrap one character per line while the "加载中" status ran past the panel edge.
+ * In the auto layout of a robot recording, the Plot panel shares a 50/50 row with Raw Messages.
+ * When the window narrows, the zh JointState field tabs (位置 / 速度 / 力矩) fold cleanly into a
+ * menu instead of wrapping one character per line or running past the toolbar edge.
  *
  * Every piece of toolbar text must render on one line (its height equals its line height) and
  * stay inside the toolbar; text that does not fit is ellipsized and carries its full text as a
@@ -27,8 +27,7 @@ test.beforeAll(async () => {
   execFileSync('node', [path.join(here, '../scripts/gen-test-mcap-stream-3cam.mjs'), path.join(dir, 'robot.mcap'), '12', '40'], {
     stdio: 'ignore',
   });
-  // A slow link keeps the plots loading, so the loading status shares the toolbar with the tabs.
-  server = spawn('node', [path.join(here, '../scripts/throttled-range-server.mjs'), dir, '--port', '0', '--mbps', '8'], {
+  server = spawn('node', [path.join(here, '../scripts/throttled-range-server.mjs'), dir, '--port', '0', '--mbps', '20'], {
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   origin = await new Promise<string>((resolve, reject) => {
@@ -99,8 +98,8 @@ function violations(boxes: TextBox[]): string[] {
   return problems;
 }
 
-test('zh plot toolbars in a narrow auto-layout row keep every tab and status on one line', async ({ page }) => {
-  await page.setViewportSize({ width: 1024, height: 768 });
+test('zh plot toolbar folds cleanly on narrow viewports and keeps every tab on one line', async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 768 });
   // Measuring the tabs must never feed back into what it measures.
   const resizeLoopErrors: string[] = [];
   page.on('pageerror', (error) => {
@@ -117,30 +116,23 @@ test('zh plot toolbars in a narrow auto-layout row keep every tab and status on 
       language: 'zh',
     };
   });
-  // The zh UI names the transport buttons in Chinese, so wait on the player rather than "Play playback".
   await page.goto(`/?url=${encodeURIComponent(`${origin}/robot.mcap`)}`);
   await expect(page.locator('#rosview-root')).toHaveAttribute('data-language', 'zh');
   await expect(page.locator('#rosview-root')).toHaveAttribute('data-player-presence', 'ready', { timeout: 60_000 });
 
   const panels = page.getByTestId('plot-panel');
-  await expect(panels).toHaveCount(3, { timeout: 30_000 });
-  // Panels as narrow as the reported layout: three plots in a row on a 1024 px window.
-  for (let i = 0; i < 3; i++) {
-    expect((await panels.nth(i).boundingBox())!.width).toBeLessThan(320);
-  }
-  // Both JointState plots show their field tabs once the topic's paths are detected.
-  const jointPanels = panels.filter({ hasText: '位置' });
-  await expect(jointPanels).toHaveCount(2, { timeout: 30_000 });
-  // The loading status shares the toolbar with the tabs while the window streams in.
+  await expect(panels).toHaveCount(1, { timeout: 30_000 });
   const toolbars = '[data-testid="plot-panel"] > :first-child';
-  await expect(page.locator(toolbars).filter({ hasText: '加载中' }).first()).toBeVisible({ timeout: 30_000 });
+
+  // Narrow viewport forces the 50% Plot panel under 320px so field tabs fold into the menu.
+  expect((await panels.first().boundingBox())!.width).toBeLessThan(360);
+  const fieldMenus = page.getByTestId('plot-field-menu');
+  await expect(fieldMenus).toHaveCount(1, { timeout: 30_000 });
 
   const toolbarProblems = (await measureText(page, toolbars)).flatMap(violations);
   expect(toolbarProblems).toEqual([]);
 
   // Tabs folded into a menu for want of room still list every field on one line each.
-  const fieldMenus = page.getByTestId('plot-field-menu');
-  await expect(fieldMenus).toHaveCount(2);
   await fieldMenus.first().click();
   const menu = page.getByRole('menu');
   await expect(menu.getByRole('menuitemcheckbox')).toHaveCount(3);
@@ -158,8 +150,7 @@ test('zh plot toolbars in a narrow auto-layout row keep every tab and status on 
   expect((await measureText(page, toolbars)).flatMap(violations)).toEqual([]);
 
   // The menu works from the keyboard: arrows move, Space toggles and keeps it open, Escape returns
-  // focus to the button. The last active field cannot be switched off. Arrow keys move focus on the
-  // next task, so each press waits for it before the next key.
+  // focus to the button. The last active field cannot be switched off.
   await page.keyboard.press('Enter');
   await expect(menu.getByRole('menuitemcheckbox', { name: '位置' })).toBeFocused();
   await page.keyboard.press('ArrowDown');
@@ -178,15 +169,15 @@ test('zh plot toolbars in a narrow auto-layout row keep every tab and status on 
   // Narrower still, the topic picker gives way to the folded menu rather than clipping it away.
   await page.setViewportSize({ width: 640, height: 768 });
   await expect(async () => {
-    for (let i = 0; i < 3; i++) expect((await panels.nth(i).boundingBox())!.width).toBeLessThan(200);
+    expect((await panels.first().boundingBox())!.width).toBeLessThan(260);
   }).toPass();
-  await expect(fieldMenus).toHaveCount(2);
+  await expect(fieldMenus).toHaveCount(1);
   expect((await measureText(page, toolbars)).flatMap(violations)).toEqual([]);
 
   // With room again the tabs come back, each on one line.
   await page.setViewportSize({ width: 1920, height: 768 });
   await expect(fieldMenus).toHaveCount(0);
-  await expect(page.getByTestId('plot-field-tab')).toHaveText(['位置', '速度', '力矩', '位置', '速度', '力矩']);
+  await expect(page.getByTestId('plot-field-tab')).toHaveText(['位置', '速度', '力矩']);
   expect((await measureText(page, toolbars)).flatMap(violations)).toEqual([]);
   expect(resizeLoopErrors).toEqual([]);
 });

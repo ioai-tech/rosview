@@ -37,6 +37,7 @@ import { usePlotPanelData } from './usePlotPanelData';
 import { usePlotTopicDetection } from './usePlotTopicDetection';
 import { timeToSec } from '@/core/analysis/timeSeries';
 import { readErrorText } from '@/features/panels/common/readErrorText';
+import { usePanelTopicReadError } from '@/features/panels/framework/panelReadErrors';
 
 /** Stable empty array for activeTopics when no topics are configured. */
 const EMPTY_TOPICS: string[] = [];
@@ -90,6 +91,8 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
   const hasEnabledSeries = useMemo(() => hasEnabledPlotPaths(config), [config]);
   const primary = selectPrimarySeries(config);
   const showJointStateFields = isPrimaryJointState(config, topicByName);
+  const primaryReadError = usePanelTopicReadError(primary?.topic);
+  const isPassiveRemote = remoteRangeBacked === true;
 
   const { detectingTopic, applyTopicDetection } = usePlotTopicDetection({
     player,
@@ -100,15 +103,23 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
     endTime,
   });
 
-  const { dataset: rawDataset, loading, progress, error, errorKind } = usePlotPanelData({
+  const {
+    dataset: rawDataset,
+    loading,
+    progress,
+    error,
+    errorKind,
+    hasReceivedMessages,
+  } = usePlotPanelData({
     player,
+    panelId,
     config,
     activeTopics,
     hasPlotPaths,
     startTime,
     endTime,
     randomAccessByTopic,
-    spreadFocus: remoteRangeBacked === true,
+    passiveLive: isPassiveRemote,
   });
 
   // Always cover the full recording duration `[startTime, endTime]`.
@@ -163,6 +174,7 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
     xRange,
     logStart: startTime,
     loading,
+    breakTimeGaps: isPassiveRemote,
     onViewportStateChange: handleViewportStateChange,
     seriesFieldLabels: jointFieldLabels,
   });
@@ -371,7 +383,13 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
               : formatMessage({ id: 'panels.plot.status.loading' })}
           </div>
         )}
-        {hasSeries && !loading && !detectingTopic && !error && dataset.pointCount === 0 && (
+        {hasSeries &&
+          !loading &&
+          !detectingTopic &&
+          !error &&
+          !primaryReadError &&
+          (!isPassiveRemote || hasReceivedMessages) &&
+          dataset.pointCount === 0 && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-4 text-center text-xs text-muted-foreground">
             {formatMessage({ id: 'panels.plot.empty.noNumericData' })}
           </div>

@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { detectPlotSeriesForTopic } from './plotTopicService';
+import { describe, expect, it, vi } from 'vitest';
+import type { Player } from '@/core/types/player';
+import { buildSeriesForTopic, detectPlotSeriesForTopic } from './plotTopicService';
 
 const poseStampedSample = {
   header: {
@@ -75,5 +76,23 @@ describe('detectPlotSeriesForTopic', () => {
       'transforms[:].transform.translation.x,transforms[:].transform.translation.y,transforms[:].transform.translation.z',
     );
     expect(result.series[0]?.label).toBe('translation.x, translation.y, translation.z');
+  });
+
+  it('resolves known schemas in buildSeriesForTopic without issuing a remote range scan', async () => {
+    const getMessagesInTimeRange = vi.fn(async () => []);
+    const player = { getMessagesInTimeRange } as unknown as Player;
+
+    const result = await buildSeriesForTopic({
+      topic: 'io_teleop/joint_cmd',
+      schemaName: 'sensor_msgs/JointState',
+      player,
+      startTime: { sec: 0, nsec: 0 },
+      endTime: { sec: 60, nsec: 0 },
+      existingSeriesId: 's1',
+      jointStateFields: ['position'],
+    });
+
+    expect(result.series[0]?.path).toBe('position[:]');
+    expect(getMessagesInTimeRange).not.toHaveBeenCalled();
   });
 });

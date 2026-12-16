@@ -4,9 +4,10 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { messageBus } from '@/core/pipeline/messageBus';
 import { useMessagePipelineStore } from '@/core/pipeline/store';
 import type { Player, PlayerState } from '@/core/types/player';
-import { defaultPlotConfig } from './defaults';
+import { createPlotSeries, defaultPlotConfig, type PlotConfig } from './defaults';
 import { usePlotPanelData, type UsePlotPanelDataResult } from './usePlotPanelData';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -217,5 +218,85 @@ describe('usePlotPanelData after a failed read (m-3)', () => {
     await act(async () => root.render(<Probe player={player} />));
     await settle();
     expect(result?.error).toBeNull();
+  });
+
+  it('passiveLive mode issues zero range scans and renders segments incrementally as messageBus delivers them', async () => {
+    messageBus.reset();
+    const getReadBoundaries = vi.fn(async () => []);
+    const streamMessagesInTimeRange = vi.fn(async function* () {
+      yield [];
+    });
+    const getMessagesInTimeRange = vi.fn(async () => []);
+    const player = {
+      getReadBoundaries,
+      streamMessagesInTimeRange,
+      getMessagesInTimeRange,
+    } as unknown as Player;
+
+    const panelId = 'Plot!passive-1';
+    const makeConfig = (path: string): PlotConfig => ({
+      ...defaultPlotConfig(),
+      series: [
+        createPlotSeries({
+          id: 's1',
+          topic: '/joint_states',
+          path,
+          timestampMode: 'receiveTime',
+        }),
+      ],
+    });
+
+    function PassiveProbe({ plotConfig }: { plotConfig: PlotConfig }) {
+      result = usePlotPanelData({
+        player,
+        panelId,
+        config: plotConfig,
+        activeTopics: ['/joint_states'],
+        hasPlotPaths: true,
+        startTime: start,
+        endTime: end,
+        passiveLive: true,
+      });
+      return null;
+    }
+
+    await act(async () => root.render(<PassiveProbe plotConfig={makeConfig('position[:]')} />));
+    expect(result?.loading).toBe(false);
+    expect(result?.hasReceivedMessages).toBe(false);
+    expect(getReadBoundaries).not.toHaveBeenCalled();
+    expect(streamMessagesInTimeRange).not.toHaveBeenCalled();
+    expect(getMessagesInTimeRange).not.toHaveBeenCalled();
+
+    // Deliver two segments: t=0s and t=6s via messageBus (simulating open backfill + seek).
+    const evt0 = {
+      topic: '/joint_states',
+      receiveTime: { sec: 0, nsec: 0 },
+      schemaName: 'sensor_msgs/msg/JointState',
+      message: { name: ['j0'], position: [1.25], velocity: [0.5] },
+    };
+    const evt6 = {
+      topic: '/joint_states',
+      receiveTime: { sec: 6, nsec: 0 },
+      schemaName: 'sensor_msgs/msg/JointState',
+      message: { name: ['j0'], position: [2.5], velocity: [1.5] },
+    };
+
+    await act(async () => {
+      messageBus.update(new Map([[panelId, [evt0, evt6]]]), new Map([['/joint_states', evt6]]));
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+
+    expect(result?.hasReceivedMessages).toBe(true);
+    expect(result?.dataset.pointCount).toBe(2);
+    expect(Array.from(result?.dataset.data[0] ?? [])).toEqual([0, 6]);
+    expect(Array.from(result?.dataset.data[1] ?? [])).toEqual([1.25, 2.5]);
+
+    // Switching JointState field (position -> velocity) reuses passively observed history with zero range reads.
+    await act(async () => root.render(<PassiveProbe plotConfig={makeConfig('velocity[:]')} />));
+    expect(result?.dataset.pointCount).toBe(2);
+    expect(Array.from(result?.dataset.data[1] ?? [])).toEqual([0.5, 1.5]);
+    expect(getReadBoundaries).not.toHaveBeenCalled();
+    expect(streamMessagesInTimeRange).not.toHaveBeenCalled();
+    expect(getMessagesInTimeRange).not.toHaveBeenCalled();
   });
 });
