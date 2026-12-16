@@ -4,6 +4,7 @@ import type { Time } from '@/core/types/ros';
 import { formatDurationNs } from '@/shared/utils/time';
 import type { PlotDataset, PlotRuntimeSeries } from './datasets';
 import type { PlotXAxisMode } from './defaults';
+import type { PlotTimeInterval } from './types';
 import { buildPlotTooltipRows, type PlotTooltipSeries } from './plotSeriesDisplay';
 import { getRosViewAxisColors, getRosViewCssVarColor, getRosViewRoot } from './chartTheme';
 import { nearestSampleIndex } from './plotDecimate';
@@ -514,50 +515,120 @@ export interface PlotChartBuildContext {
    * (e.g. paused open or right after a paused seek).
    */
   breakTimeGaps?: boolean;
+  /**
+   * Optional per-series loaded time intervals (uPlot 1-based `seriesIdx`).
+   * When present and non-empty, gap detection uses exact loaded segments instead
+   * of cadence heuristics.
+   */
+  getLoadedRanges?: (seriesIdx: number) => ReadonlyArray<PlotTimeInterval> | undefined;
 }
 
 export type PlotUplotOptions = Omit<uPlot.Options, 'width' | 'height'>;
 
 const MIN_TIME_GAP_SEC = 0.75;
 const TIME_GAP_MULTIPLIER = 6;
+/**
+ * Maximum inter-sample delta (seconds) treated as part of a continuous cadence
+ * when estimating the fallback gap threshold. Ignoring larger jumps prevents
+ * sparse paused seeks (e.g. 3+ seeks 30 s apart) from inflating the median and
+ * falsely bridging unloaded gaps.
+ */
+const MAX_CONTINUOUS_CADENCE_SEC = 2.0;
 const GAP_ESTIMATE_SAMPLE_LIMIT = 64;
+const LOADED_RANGE_EPSILON_SEC = 1e-3;
 
 /**
- * Estimate the time delta (seconds) above which consecutive samples belong to
- * separate loaded playback segments rather than a continuous stream.
+ * True when `[xA, xB]` lies within a single interval of sorted disjoint `ranges`.
  */
-export function estimateTimeGapThresholdSec(xs: ArrayLike<number>): number {
-  const n = xs.length;
-  if (n < 3) return 1;
-  const deltas: number[] = [];
-  const step = Math.max(1, Math.floor((n - 1) / GAP_ESTIMATE_SAMPLE_LIMIT));
-  for (let i = 1; i < n && deltas.length < GAP_ESTIMATE_SAMPLE_LIMIT; i += step) {
-    const dt = xs[i] - xs[i - 1];
-    if (Number.isFinite(dt) && dt > 1e-6) {
-      deltas.push(dt);
+export function isSpanCoveredByLoadedRanges(
+  xA: number,
+  xB: number,
+  ranges: ReadonlyArray<PlotTimeInterval>,
+): boolean {
+  const n = ranges.length;
+  if (n === 0) return false;
+  let lo = 0;
+  let hi = n - 1;
+  let candidate = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (ranges[mid].start <= xA + LOADED_RANGE_EPSILON_SEC) {
+      candidate = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
     }
   }
-  if (deltas.length === 0) return 1;
+  if (candidate < 0) return false;
+  return xB <= ranges[candidate].end + LOADED_RANGE_EPSILON_SEC;
+}
+
+function estimateGapThresholdFromNonNullSeries(
+  xs: ArrayLike<number>,
+  ys?: ArrayLike<number | null | undefined>,
+): number {
+  const n = xs.length;
+  if (n < 3) return MIN_TIME_GAP_SEC;
+  const deltas: number[] = [];
+  if (!ys) {
+    const step = Math.max(1, Math.floor((n - 1) / GAP_ESTIMATE_SAMPLE_LIMIT));
+    for (let i = 1; i < n && deltas.length < GAP_ESTIMATE_SAMPLE_LIMIT; i += step) {
+      const dt = xs[i] - xs[i - 1];
+      if (Number.isFinite(dt) && dt > 1e-6 && dt <= MAX_CONTINUOUS_CADENCE_SEC) {
+        deltas.push(dt);
+      }
+    }
+  } else {
+    // Scan per-series non-null consecutive samples so a slow (e.g. 1 Hz) series
+    // sharing the X axis with a fast (100 Hz) series estimates its own cadence.
+    let prevX: number | undefined;
+    for (let i = 0; i < n && deltas.length < GAP_ESTIMATE_SAMPLE_LIMIT; i++) {
+      const y = ys[i];
+      if (typeof y !== 'number' || !Number.isFinite(y)) continue;
+      const x = xs[i];
+      if (prevX != null) {
+        const dt = x - prevX;
+        if (Number.isFinite(dt) && dt > 1e-6 && dt <= MAX_CONTINUOUS_CADENCE_SEC) {
+          deltas.push(dt);
+        }
+      }
+      prevX = x;
+    }
+  }
+  if (deltas.length === 0) return MIN_TIME_GAP_SEC;
   deltas.sort((a, b) => a - b);
   const median = deltas[Math.floor(deltas.length / 2)] ?? 0;
   return Math.max(median * TIME_GAP_MULTIPLIER, MIN_TIME_GAP_SEC);
 }
 
 /**
+ * Estimate the time delta (seconds) above which consecutive samples belong to
+ * separate loaded playback segments rather than a continuous stream.
+ */
+export function estimateTimeGapThresholdSec(
+  xs: ArrayLike<number>,
+  ys?: ArrayLike<number | null | undefined>,
+): number {
+  return estimateGapThresholdFromNonNullSeries(xs, ys);
+}
+
+/**
  * Compute uPlot pixel gap intervals between consecutive non-null samples whose
- * timestamp jump exceeds the loaded-segment threshold, while still bridging
- * minor multi-series alignment nulls inside continuous segments.
+ * timestamp jump crosses an unloaded segment, while still bridging minor
+ * multi-series alignment nulls inside continuous segments.
  */
 export function computePlotTimeGaps(
   u: uPlot,
   seriesIdx: number,
   idx0: number,
   idx1: number,
+  loadedRanges?: ReadonlyArray<PlotTimeInterval>,
 ): uPlot.Series.Gaps {
   const xs = u.data[0];
   const ys = u.data[seriesIdx];
   if (!xs || !ys || xs.length < 2) return [];
-  const threshold = estimateTimeGapThresholdSec(xs);
+  const useExactRanges = loadedRanges != null && loadedRanges.length > 0;
+  const threshold = useExactRanges ? 0 : estimateGapThresholdFromNonNullSeries(xs, ys);
   const gaps: uPlot.Series.Gaps = [];
   const start = Math.max(0, idx0);
   const end = Math.min(xs.length - 1, idx1);
@@ -565,11 +636,16 @@ export function computePlotTimeGaps(
   for (let i = start; i <= end; i++) {
     const y = ys[i];
     if (typeof y !== 'number' || !Number.isFinite(y)) continue;
-    if (prevIdx >= 0 && xs[i] - xs[prevIdx] > threshold) {
-      const fromPx = Math.round(u.valToPos(xs[prevIdx], 'x', true));
-      const toPx = Math.round(u.valToPos(xs[i], 'x', true));
-      if (toPx > fromPx) {
-        uPlot.addGap(gaps, fromPx, toPx);
+    if (prevIdx >= 0) {
+      const isGap = useExactRanges
+        ? !isSpanCoveredByLoadedRanges(xs[prevIdx], xs[i], loadedRanges)
+        : xs[i] - xs[prevIdx] > threshold;
+      if (isGap) {
+        const fromPx = Math.round(u.valToPos(xs[prevIdx], 'x', true));
+        const toPx = Math.round(u.valToPos(xs[i], 'x', true));
+        if (toPx > fromPx) {
+          uPlot.addGap(gaps, fromPx, toPx);
+        }
       }
     }
     prevIdx = i;
@@ -579,16 +655,22 @@ export function computePlotTimeGaps(
 
 /**
  * Return indices of isolated points (no adjacent non-null neighbor within the
- * segment gap threshold) so single-sample paused/seek states remain visible
+ * same loaded segment) so single-sample paused/seek states remain visible
  * without adding dots to continuous curves.
  */
 export function findIsolatedPointIndices(
   xs: ArrayLike<number>,
   ys: ArrayLike<number | null | undefined>,
+  loadedRanges?: ReadonlyArray<PlotTimeInterval>,
 ): number[] | null {
   const n = xs.length;
   if (n === 0) return null;
-  const threshold = estimateTimeGapThresholdSec(xs);
+  const useExactRanges = loadedRanges != null && loadedRanges.length > 0;
+  const threshold = useExactRanges ? 0 : estimateGapThresholdFromNonNullSeries(xs, ys);
+  const isGapBetween = (xA: number, xB: number): boolean =>
+    useExactRanges
+      ? !isSpanCoveredByLoadedRanges(xA, xB, loadedRanges)
+      : xB - xA > threshold;
   const isolated: number[] = [];
   let prevIdx = -1;
   let currIdx = -1;
@@ -596,24 +678,57 @@ export function findIsolatedPointIndices(
     const y = ys[i];
     if (typeof y !== 'number' || !Number.isFinite(y)) continue;
     if (currIdx >= 0) {
-      const leftGap = prevIdx < 0 || xs[currIdx] - xs[prevIdx] > threshold;
-      const rightGap = xs[i] - xs[currIdx] > threshold;
+      const leftGap = prevIdx < 0 || isGapBetween(xs[prevIdx], xs[currIdx]);
+      const rightGap = isGapBetween(xs[currIdx], xs[i]);
       if (leftGap && rightGap) isolated.push(currIdx);
     }
     prevIdx = currIdx;
     currIdx = i;
   }
   if (currIdx >= 0) {
-    const leftGap = prevIdx < 0 || xs[currIdx] - xs[prevIdx] > threshold;
+    const leftGap = prevIdx < 0 || isGapBetween(xs[prevIdx], xs[currIdx]);
     if (leftGap) isolated.push(currIdx);
   }
   return isolated.length > 0 ? isolated : null;
+}
+
+interface CachedIsolatedPointsEntry {
+  ranges: ReadonlyArray<PlotTimeInterval> | undefined;
+  indices: number[] | null;
+}
+
+const isolatedPointCacheByData = new WeakMap<
+  uPlot.AlignedData,
+  Map<number, CachedIsolatedPointsEntry>
+>();
+
+function getCachedIsolatedPointIndices(
+  data: uPlot.AlignedData,
+  seriesIdx: number,
+  loadedRanges?: ReadonlyArray<PlotTimeInterval>,
+): number[] | null {
+  const xs = data[0];
+  const ys = data[seriesIdx];
+  if (!xs || !ys) return null;
+  let bySeries = isolatedPointCacheByData.get(data);
+  if (!bySeries) {
+    bySeries = new Map();
+    isolatedPointCacheByData.set(data, bySeries);
+  }
+  const cached = bySeries.get(seriesIdx);
+  if (cached && cached.ranges === loadedRanges) {
+    return cached.indices;
+  }
+  const indices = findIsolatedPointIndices(xs, ys, loadedRanges);
+  bySeries.set(seriesIdx, { ranges: loadedRanges, indices });
+  return indices;
 }
 
 export function buildPlotSeriesOption(
   series: PlotRuntimeSeries,
   show: boolean,
   breakTimeGaps = false,
+  getLoadedRanges?: (seriesIdx: number) => ReadonlyArray<PlotTimeInterval> | undefined,
 ): uPlot.Series {
   if (breakTimeGaps) {
     return {
@@ -624,15 +739,15 @@ export function buildPlotSeriesOption(
       points: {
         show: false,
         size: 5,
-        filter: (u, seriesIdx) => {
-          const xs = u.data[0];
-          const ys = u.data[seriesIdx];
-          return xs && ys ? findIsolatedPointIndices(xs, ys) : null;
-        },
+        fill: series.color,
+        stroke: series.color,
+        filter: (u, seriesIdx) =>
+          getCachedIsolatedPointIndices(u.data, seriesIdx, getLoadedRanges?.(seriesIdx)),
       },
       dash: series.lineStyle === 'dashed' ? [6, 4] : undefined,
       spanGaps: false,
-      gaps: (u, seriesIdx, idx0, idx1) => computePlotTimeGaps(u, seriesIdx, idx0, idx1),
+      gaps: (u, seriesIdx, idx0, idx1) =>
+        computePlotTimeGaps(u, seriesIdx, idx0, idx1, getLoadedRanges?.(seriesIdx)),
     };
   }
   return {
@@ -714,6 +829,7 @@ export function createPlotUplotOptions(
     getTooltipSeries,
     getFullData,
     breakTimeGaps = false,
+    getLoadedRanges,
   } = ctx;
 
   const useRelativeTimeAxis = xAxisMode === 'timestamp' && logStart != null;
@@ -737,7 +853,7 @@ export function createPlotUplotOptions(
     series: [
       { label: dataset.xLabel },
       ...dataset.series.map((series, index) =>
-        buildPlotSeriesOption(series, !hiddenSeries.has(index), shouldBreakTimeGaps),
+        buildPlotSeriesOption(series, !hiddenSeries.has(index), shouldBreakTimeGaps, getLoadedRanges),
       ),
     ],
     axes: [

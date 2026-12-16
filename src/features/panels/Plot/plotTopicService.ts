@@ -11,6 +11,7 @@ import { createPlotSeries, paletteColor } from './defaults';
 import { buildJointStateCombinedPath } from './jointStatePaths';
 import { isArrayLikePlotPath } from './messagePath';
 import { mergeDetectedSeries, rebuildJointStateSeries } from './topicPaths';
+import { getLatestPassiveCachedMessage } from './usePlotPanelData';
 
 export { mergeDetectedSeries, rebuildJointStateSeries };
 
@@ -73,10 +74,13 @@ export async function sampleTopicMessage(args: {
   topic: string;
   startTime?: Time;
   endTime?: Time;
+  /** When true (remote range-backed recording), never issue an extra Range scan. */
+  passiveRemote?: boolean;
 }): Promise<unknown> {
-  const { player, topic, startTime, endTime } = args;
-  const cached = messageBus.getLastMessage(topic)?.message;
+  const { player, topic, startTime, endTime, passiveRemote = false } = args;
+  const cached = messageBus.getLastMessage(topic)?.message ?? getLatestPassiveCachedMessage(player, topic);
   if (cached !== undefined) return cached;
+  if (passiveRemote) return undefined;
   if ((!player.streamMessagesInTimeRange && !player.getMessagesInTimeRange) || !startTime || !endTime) {
     return undefined;
   }
@@ -177,10 +181,21 @@ export async function buildSeriesForTopic(args: {
   endTime?: Time;
   existingSeriesId?: string;
   jointStateFields?: JointStateField[];
+  /** When true (remote range-backed recording), never issue an extra Range scan. */
+  passiveRemote?: boolean;
 }): Promise<BuildSeriesResult> {
-  const { topic, schemaName, player, startTime, endTime, existingSeriesId, jointStateFields } =
-    args;
-  const cachedSample = messageBus.getLastMessage(topic)?.message;
+  const {
+    topic,
+    schemaName,
+    player,
+    startTime,
+    endTime,
+    existingSeriesId,
+    jointStateFields,
+    passiveRemote = false,
+  } = args;
+  const cachedSample =
+    messageBus.getLastMessage(topic)?.message ?? getLatestPassiveCachedMessage(player, topic);
   // Known schemas (JointState, Imu, Pose, LowState, ...) resolve paths directly without
   // issuing an extra range scan over remote links.
   if (cachedSample !== undefined || (schemaName != null && lookupPlotSchema(schemaName) != null)) {
@@ -195,7 +210,7 @@ export async function buildSeriesForTopic(args: {
       return direct;
     }
   }
-  const sample = await sampleTopicMessage({ player, topic, startTime, endTime });
+  const sample = await sampleTopicMessage({ player, topic, startTime, endTime, passiveRemote });
   return detectPlotSeriesForTopic({
     topic,
     schemaName,

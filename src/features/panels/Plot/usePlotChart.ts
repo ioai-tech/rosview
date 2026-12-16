@@ -253,6 +253,7 @@ export function usePlotChart({
   const seriesSignaturesRef = useRef<SeriesSignature[]>([]);
   const seriesRuntimeRef = useRef<PlotRuntimeSeries[]>(dataset.series);
   const fullDataRef = useRef<uPlot.AlignedData>(dataset.data);
+  const loadedRangesRef = useRef(dataset.loadedRangesBySeries);
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const interactionCleanupRef = useRef<(() => void) | null>(null);
   const loadingRef = useRef(!!loading);
@@ -277,7 +278,8 @@ export function usePlotChart({
   useEffect(() => {
     fullDataRef.current = dataset.data;
     seriesRuntimeRef.current = dataset.series;
-  }, [dataset.data, dataset.series]);
+    loadedRangesRef.current = dataset.loadedRangesBySeries;
+  }, [dataset.data, dataset.loadedRangesBySeries, dataset.series]);
   useEffect(() => {
     highlightedKeyRef.current = highlightedKey;
   }, [highlightedKey]);
@@ -495,6 +497,7 @@ export function usePlotChart({
       getTooltipSeries: () => tooltipSeriesRef.current,
       getFullData: () => fullDataRef.current,
       breakTimeGaps,
+      getLoadedRanges: (seriesIdx) => loadedRangesRef.current?.[seriesIdx - 1],
     });
     mountedBreakGapsRef.current = breakTimeGaps;
 
@@ -562,11 +565,17 @@ export function usePlotChart({
 
     fullDataRef.current = dataset.data;
     seriesRuntimeRef.current = dataset.series;
+    loadedRangesRef.current = dataset.loadedRangesBySeries;
     const chart = uplotRef.current;
     const xAxisModeChanged = xAxisModeRef.current !== config.xAxisMode;
     const themeChanged = mountedThemeRef.current !== resolvedTheme;
     followingViewWidthRef.current = config.followingViewWidthSec;
     xAxisModeRef.current = config.xAxisMode;
+
+    if (xAxisModeChanged && (manualViewportRef.current.x || manualViewportRef.current.y)) {
+      manualViewportRef.current = { x: false, y: false };
+      notifyViewportState();
+    }
 
     const displayLabels = displaySeriesLabels(
       dataset.series.map((s) => s.label),
@@ -582,7 +591,7 @@ export function usePlotChart({
     // Axis mode / gap mode / theme changes require remounting uPlot so canvas & tooltip colors update cleanly.
     if (!chart || xAxisModeChanged || themeChanged || mountedBreakGapsRef.current !== breakTimeGaps) {
       const prevX =
-        chart && themeChanged && manualViewportRef.current.x &&
+        chart && !xAxisModeChanged && themeChanged && manualViewportRef.current.x &&
         typeof chart.scales.x.min === 'number' && typeof chart.scales.x.max === 'number'
           ? { min: chart.scales.x.min, max: chart.scales.x.max }
           : undefined;
@@ -637,11 +646,13 @@ export function usePlotChart({
 
     if (diff.kind === 'pureAdd') {
       const shouldBreakGaps = breakTimeGaps && config.xAxisMode === 'timestamp';
+      const getLoadedRanges = (seriesIdx: number) => loadedRangesRef.current?.[seriesIdx - 1];
       diff.added.forEach((sig, offset) => {
         chart.addSeries(buildPlotSeriesOption(
           dataset.series[diff.addedAt + offset],
           sig.show,
           shouldBreakGaps,
+          getLoadedRanges,
         ), diff.addedAt + offset + 1);
       });
     } else if (diff.kind === 'styleUpdate') {
@@ -657,22 +668,51 @@ export function usePlotChart({
     applyHighlightToChart(chart);
 
     const width = container.offsetWidth || chart.width || 400;
+    const isTimestampMode = config.xAxisMode === 'timestamp';
+    const followingRange =
+      isTimestampMode
+      && !manualViewportRef.current.x
+      && followingViewWidthRef.current > 0
+      && currentTimeSecRef.current != null
+      && Number.isFinite(currentTimeSecRef.current)
+        ? { min: currentTimeSecRef.current - followingViewWidthRef.current, max: currentTimeSecRef.current }
+        : undefined;
     const activeRange =
       manualViewportRef.current.x &&
       typeof chart.scales.x.min === 'number' &&
       typeof chart.scales.x.max === 'number'
         ? { min: chart.scales.x.min, max: chart.scales.x.max }
-        : xRange;
+        : (followingRange ?? xRange);
+    const prevManualY =
+      manualViewportRef.current.y &&
+      typeof chart.scales.y.min === 'number' &&
+      typeof chart.scales.y.max === 'number'
+        ? { min: chart.scales.y.min, max: chart.scales.y.max }
+        : undefined;
     const displayed = buildDisplayedData(dataset.data, width, activeRange);
 
-    chart.setData(displayed, false);
-    if (
-      !manualViewportRef.current.x
-      && shouldPinPlotXScaleToLogRange(xRange, followingViewWidthRef.current)
-    ) {
-      pinPlotXScaleToLogRange(chart, xRange);
-    } else if (activeRange && manualViewportRef.current.x) {
-      chart.setScale('x', activeRange);
+    const hasExplicitXRange =
+      (manualViewportRef.current.x && activeRange != null)
+      || followingRange != null
+      || (!manualViewportRef.current.x && shouldPinPlotXScaleToLogRange(xRange, followingViewWidthRef.current));
+
+    if (hasExplicitXRange && activeRange) {
+      chart.batch(() => {
+        chart.setData(displayed, false);
+        chart.setScale('x', activeRange);
+        if (prevManualY) {
+          chart.setScale('y', prevManualY);
+        }
+      });
+    } else {
+      // Non-timestamp modes (`index`, `custom`, `currentCustom`) or unbounded timestamp
+      // ranges need uPlot to auto-scale X/Y and commit+redraw when new data arrives.
+      chart.batch(() => {
+        chart.setData(displayed, true);
+        if (prevManualY) {
+          chart.setScale('y', prevManualY);
+        }
+      });
     }
 
     if (diff.kind === 'styleUpdate') {
@@ -692,6 +732,7 @@ export function usePlotChart({
     destroyChart,
     hiddenSeries,
     mountChart,
+    notifyViewportState,
     resolvedTheme,
     seriesFieldLabels,
     xRange,

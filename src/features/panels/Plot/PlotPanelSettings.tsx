@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { useIntl } from 'react-intl';
 import { useShallow } from 'zustand/react/shallow';
+import { messageBus } from '@/core/pipeline/messageBus';
 import type { MessagePipelineState } from '@/core/pipeline/store';
 import { useMessagePipeline } from '@/core/pipeline/useMessagePipeline';
 import type { Time, TopicInfo } from '@/core/types/ros';
@@ -141,6 +142,7 @@ function TopicFieldTree({
   topicByName,
   startTime,
   endTime,
+  passiveRemote = false,
   jointStateFields,
   onPathChange,
 }: {
@@ -149,6 +151,7 @@ function TopicFieldTree({
   topicByName: ReadonlyMap<string, TopicInfo>;
   startTime?: Time;
   endTime?: Time;
+  passiveRemote?: boolean;
   jointStateFields: JointStateField[];
   onPathChange: (path: string) => void;
 }): React.ReactNode {
@@ -162,10 +165,31 @@ function TopicFieldTree({
     setSample(undefined);
     if (!series.topic || !startTime || !endTime) return;
 
+    let unsub: (() => void) | undefined;
     setLoading(true);
-    void sampleTopicMessage({ player, topic: series.topic, startTime, endTime })
+    void sampleTopicMessage({
+      player,
+      topic: series.topic,
+      startTime,
+      endTime,
+      passiveRemote,
+    })
       .then((message) => {
-        if (!cancelled) setSample(message);
+        if (cancelled) return;
+        if (message !== undefined) {
+          setSample(message);
+          return;
+        }
+        if (passiveRemote) {
+          unsub = messageBus.subscribeTopic(series.topic, () => {
+            const live = messageBus.getLastMessage(series.topic)?.message;
+            if (!cancelled && live !== undefined) {
+              setSample(live);
+              unsub?.();
+              unsub = undefined;
+            }
+          });
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -173,8 +197,9 @@ function TopicFieldTree({
 
     return () => {
       cancelled = true;
+      unsub?.();
     };
-  }, [endTime, player, series.topic, startTime]);
+  }, [endTime, passiveRemote, player, series.topic, startTime]);
 
   const fields = useMemo(() => {
     if (!schemaName) return [];
@@ -227,13 +252,15 @@ export function PlotPanelSettings({
   panelId,
 }: PanelSettingsContext<PlotConfig>): React.ReactNode {
   const { formatMessage } = useIntl();
-  const { startTime, endTime, randomAccessByTopic } = useMessagePipeline(
+  const { startTime, endTime, randomAccessByTopic, remoteRangeBacked } = useMessagePipeline(
     useShallow((state: MessagePipelineState) => ({
       startTime: state.playerState.activeData?.startTime,
       endTime: state.playerState.activeData?.endTime,
       randomAccessByTopic: state.playerState.activeData?.randomAccessByTopic,
+      remoteRangeBacked: state.playerState.activeData?.remoteRangeBacked,
     })),
   );
+  const passiveRemote = remoteRangeBacked === true;
 
   const plottableTopics = useMemo(() => filterPlottableTopics(topics), [topics]);
   const topicByName = useMemo(() => buildTopicByName(topics), [topics]);
@@ -245,6 +272,7 @@ export function PlotPanelSettings({
     topicByName,
     startTime,
     endTime,
+    passiveRemote,
   });
 
   const xAxisOptions = useMemo(() => {
@@ -479,6 +507,7 @@ export function PlotPanelSettings({
               topicByName={topicByName}
               startTime={startTime}
               endTime={endTime}
+              passiveRemote={passiveRemote}
               jointStateFields={config.jointStateFields}
               onPathChange={(path) =>
                 setConfig((prev) => updateSeriesInConfig(prev, series.id, { path }))

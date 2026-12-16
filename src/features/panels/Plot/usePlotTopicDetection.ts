@@ -17,6 +17,7 @@ export interface UsePlotTopicDetectionArgs {
   topicByName: ReadonlyMap<string, TopicInfo>;
   startTime?: Time;
   endTime?: Time;
+  passiveRemote?: boolean;
 }
 
 export function usePlotTopicDetection({
@@ -26,6 +27,7 @@ export function usePlotTopicDetection({
   topicByName,
   startTime,
   endTime,
+  passiveRemote = false,
 }: UsePlotTopicDetectionArgs): {
   detectingTopic: boolean;
   applyTopicDetection: (seriesId: string, topic: string) => Promise<void>;
@@ -57,6 +59,7 @@ export function usePlotTopicDetection({
           endTime,
           existingSeriesId: seriesId,
           jointStateFields,
+          passiveRemote,
         });
 
         if (requestId !== requestIdRef.current) return;
@@ -68,7 +71,7 @@ export function usePlotTopicDetection({
         }
       }
     },
-    [config.jointStateFields, config.series, endTime, player, setConfig, startTime, topicByName],
+    [config.jointStateFields, config.series, endTime, passiveRemote, player, setConfig, startTime, topicByName],
   );
 
   return { detectingTopic, applyTopicDetection };

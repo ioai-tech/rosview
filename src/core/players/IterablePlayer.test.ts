@@ -2556,4 +2556,38 @@ describe('IterablePlayer frame-priority reads and the window gate', () => {
       globalThis.cancelAnimationFrame = oldCancelAnimationFrame;
     }
   });
+
+  it('only backfills newly subscribed topics when switching Plot topic while paused (never re-reads cameras)', async () => {
+    const source = makeSource([]);
+    const player = new IterablePlayer(source);
+    try {
+      await player.initialize({});
+      player.registerHighFrequencyConsumer('Image!1:image-main', {
+        topic: '/camera1/image_raw/compressed',
+        panelId: 'Image!1',
+        lane: 'video',
+        mode: 'latest',
+        onLatestMessage: () => {},
+      });
+      player.registerSubscriptions('Plot!1', [{ topic: '/joint_states', subscriberId: 'Plot!1' }]);
+      await flushAsyncWork();
+
+      vi.mocked(source.getBackfillMessages).mockClear();
+
+      // Switching Plot!1 from /joint_states -> /joint_cmd while paused must backfill ONLY /joint_cmd.
+      player.registerSubscriptions('Plot!1', [{ topic: '/joint_cmd', subscriberId: 'Plot!1' }]);
+      await flushAsyncWork();
+
+      expect(source.getBackfillMessages).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(source.getBackfillMessages).mock.calls[0]?.[0]?.topics).toEqual(['/joint_cmd']);
+
+      // Unregistering while paused must trigger zero backfill reads.
+      vi.mocked(source.getBackfillMessages).mockClear();
+      player.unregisterSubscriptions('Plot!1');
+      await flushAsyncWork();
+      expect(source.getBackfillMessages).not.toHaveBeenCalled();
+    } finally {
+      player.close();
+    }
+  });
 });
