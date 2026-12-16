@@ -601,8 +601,25 @@ export function usePlotChart({
     const nextSignatures = seriesSignatures(dataset, hiddenSeries);
     const diff = diffSeriesTopology(seriesSignaturesRef.current, nextSignatures);
 
-    if (diff.kind === 'remount') {
+    // uPlot's `delSeries` unconditionally calls `cursorPts.splice(i, 1)[0].remove()` when
+    // `cursor.show` is true, which throws when `cursor.points.show` is false (no cursor point
+    // DOM nodes are allocated). Remount cleanly on series removal instead of calling `delSeries`.
+    if (diff.kind === 'remount' || diff.kind === 'pureDel') {
+      const prevX =
+        manualViewportRef.current.x &&
+        typeof chart.scales.x.min === 'number' &&
+        typeof chart.scales.x.max === 'number'
+          ? { min: chart.scales.x.min, max: chart.scales.x.max }
+          : undefined;
       mountChart();
+      if (prevX && uplotRef.current) {
+        const w = container.offsetWidth || 400;
+        const remounted = uplotRef.current;
+        remounted.batch(() => {
+          remounted.setData(buildDisplayedData(fullDataRef.current, w, prevX), false);
+          remounted.setScale('x', prevX);
+        });
+      }
       return;
     }
 
@@ -627,10 +644,6 @@ export function usePlotChart({
           shouldBreakGaps,
         ), diff.addedAt + offset + 1);
       });
-    } else if (diff.kind === 'pureDel') {
-      for (let i = 0; i < diff.removedCount; i++) {
-        chart.delSeries(diff.removedFrom + 1);
-      }
     } else if (diff.kind === 'styleUpdate') {
       for (const index of diff.changed) {
         applyRuntimeSeriesStyle(chart, index, dataset.series[index]);
