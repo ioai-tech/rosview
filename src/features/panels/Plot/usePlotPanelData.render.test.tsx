@@ -8,7 +8,11 @@ import { messageBus } from '@/core/pipeline/messageBus';
 import { useMessagePipelineStore } from '@/core/pipeline/store';
 import type { Player, PlayerState } from '@/core/types/player';
 import { createPlotSeries, defaultPlotConfig, type PlotConfig } from './defaults';
-import { usePlotPanelData, type UsePlotPanelDataResult } from './usePlotPanelData';
+import {
+  mergePlotTimeIntervals,
+  usePlotPanelData,
+  type UsePlotPanelDataResult,
+} from './usePlotPanelData';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -298,5 +302,119 @@ describe('usePlotPanelData after a failed read (m-3)', () => {
     expect(getReadBoundaries).not.toHaveBeenCalled();
     expect(streamMessagesInTimeRange).not.toHaveBeenCalled();
     expect(getMessagesInTimeRange).not.toHaveBeenCalled();
+  });
+
+  it('tracks disjoint point loadedRanges across paused seeks and merges continuous playback runs', async () => {
+    messageBus.reset();
+    let emitTime: ((time: { sec: number; nsec: number }) => void) | null = null;
+    const player = {
+      subscribeCurrentTime: (cb: (time: { sec: number; nsec: number }) => void) => {
+        emitTime = cb;
+        return () => {
+          emitTime = null;
+        };
+      },
+    } as unknown as Player;
+
+    const panelId = 'Plot!passive-ranges';
+    const plotConfig: PlotConfig = {
+      ...defaultPlotConfig(),
+      series: [
+        createPlotSeries({
+          id: 's1',
+          topic: '/joint_states',
+          path: 'position[:]',
+          timestampMode: 'receiveTime',
+        }),
+      ],
+    };
+
+    const setPlaying = (isPlaying: boolean, sec: number) => {
+      useMessagePipelineStore.getState().setPlayerState({
+        presence: 'ready',
+        progress: {},
+        activeData: {
+          topics: [{ name: '/joint_states', type: 'sensor_msgs/msg/JointState' }] as never,
+          datatypes: new Map() as never,
+          publishersByTopic: new Map(),
+          startTime: { sec: 0, nsec: 0 },
+          endTime: { sec: 120, nsec: 0 },
+          currentTime: { sec, nsec: 0 },
+          isPlaying,
+          speed: 1,
+          lastSeekTime: 0,
+          messages: [],
+        },
+      });
+    };
+
+    const longStart = { sec: 0, nsec: 0 };
+    const longEnd = { sec: 120, nsec: 0 };
+    const activeTopics = ['/joint_states'];
+
+    function PassiveRangesProbe() {
+      result = usePlotPanelData({
+        player,
+        panelId,
+        config: plotConfig,
+        activeTopics,
+        hasPlotPaths: true,
+        startTime: longStart,
+        endTime: longEnd,
+        passiveLive: true,
+      });
+      return null;
+    }
+
+    setPlaying(false, 0);
+    await act(async () => root.render(<PassiveRangesProbe />));
+
+    // Three paused seeks at t=0, t=40, t=80 -> three disjoint point intervals!
+    for (const sec of [0, 40, 80]) {
+      const ev = {
+        topic: '/joint_states',
+        receiveTime: { sec, nsec: 0 },
+        schemaName: 'sensor_msgs/msg/JointState',
+        message: { name: ['j0'], position: [sec / 10] },
+      };
+      await act(async () => {
+        messageBus.update(new Map([[panelId, [ev]]]), new Map([['/joint_states', ev]]));
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      });
+    }
+    expect(result?.dataset.loadedRangesBySeries?.[0]).toEqual([
+      { start: 0, end: 0 },
+      { start: 40, end: 40 },
+      { start: 80, end: 80 },
+    ]);
+
+    // Now start continuous playback from t=40 -> t=42: merges with the t=40 anchor while keeping t=0 and t=80 separate.
+    setPlaying(true, 40);
+    emitTime?.({ sec: 40, nsec: 0 });
+    const playBatch = [41, 42].map((sec) => ({
+      topic: '/joint_states',
+      receiveTime: { sec, nsec: 0 },
+      schemaName: 'sensor_msgs/msg/JointState',
+      message: { name: ['j0'], position: [sec / 10] },
+    }));
+    await act(async () => {
+      emitTime?.({ sec: 41, nsec: 0 });
+      emitTime?.({ sec: 42, nsec: 0 });
+      messageBus.update(new Map([[panelId, playBatch]]), new Map([['/joint_states', playBatch[1]]]));
+      await new Promise((resolve) => setTimeout(resolve, 320));
+    });
+    expect(result?.dataset.loadedRangesBySeries?.[0]).toEqual([
+      { start: 0, end: 0 },
+      { start: 40, end: 42 },
+      { start: 80, end: 80 },
+    ]);
+
+    expect(
+      mergePlotTimeIntervals([
+        { start: 10, end: 15 },
+        { start: 0, end: 5 },
+        { start: 4, end: 10.0005 },
+      ]),
+    ).toEqual([{ start: 0, end: 15 }]);
   });
 });

@@ -4,15 +4,21 @@ import { useIntl } from 'react-intl';
 import { useShallow } from 'zustand/react/shallow';
 import 'uplot/dist/uPlot.min.css';
 import './uplot-theme.css';
+import { messageBus } from '@/core/pipeline/messageBus';
 import type { MessagePipelineState } from '@/core/pipeline/store';
 import { useMessagePipeline } from '@/core/pipeline/useMessagePipeline';
 import type { Player } from '@/core/types/player';
 import { TopicQuickPicker } from '../framework';
 import type { JointStateField, PlotConfig } from './defaults';
-import { filterPlottableTopics } from './plottableSchemas';
+import { filterPlottableTopics, isPlottableTopic } from './plottableSchemas';
 import { pickDefaultPlotTopic } from './pickDefaultPlotTopic';
 import { secToTime } from './plotChart';
-import { applyJointStateFieldsToConfig, pruneHiddenLegendKeysForDataset } from './plotConfigActions';
+import {
+  applyDetectedTopicToConfig,
+  applyJointStateFieldsToConfig,
+  pruneHiddenLegendKeysForDataset,
+} from './plotConfigActions';
+import { detectPlotSeriesForTopic } from './plotTopicService';
 import {
   buildTopicByName,
   hasConfiguredPlotPaths,
@@ -63,6 +69,7 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
   const containerRef = useRef<HTMLDivElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const autoTopicAppliedRef = useRef(false);
+  const passiveDetectedRef = useRef<Set<string>>(new Set());
   const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
   const [viewportState, setViewportState] = useState<PlotViewportState>({ x: false, y: false });
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
@@ -101,7 +108,25 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
     topicByName,
     startTime,
     endTime,
+    passiveRemote: isPassiveRemote,
   });
+
+  // In passive remote mode, also subscribe to plottable series whose paths are awaiting
+  // discovery from the first passively delivered message (zero extra Range scans).
+  const subscribedTopicsKey = useMemo(() => {
+    if (!isPassiveRemote) return activeTopicsKey;
+    const topicsSet = new Set(activeTopics);
+    for (const series of config.series) {
+      if (!series.topic || series.path.trim().length > 0) continue;
+      const info = topicByName.get(series.topic);
+      if (info && isPlottableTopic(info)) topicsSet.add(series.topic);
+    }
+    return Array.from(topicsSet).sort().join('\n');
+  }, [activeTopics, activeTopicsKey, config.series, isPassiveRemote, topicByName]);
+  const subscribedTopics = useMemo(
+    () => (subscribedTopicsKey === '' ? EMPTY_TOPICS : subscribedTopicsKey.split('\n')),
+    [subscribedTopicsKey],
+  );
 
   const {
     dataset: rawDataset,
@@ -180,12 +205,65 @@ export const PlotPanel: React.FC<PlotPanelProps> = ({ player, panelId, config, s
   });
 
   useEffect(() => {
-    const subscriptions = activeTopics.map((topic) => ({ topic, subscriberId: panelId }));
+    const subscriptions = subscribedTopics.map((topic) => ({ topic, subscriberId: panelId }));
     if (subscriptions.length > 0) {
       player.registerSubscriptions(panelId, subscriptions);
+    } else {
+      player.unregisterSubscriptions(panelId);
     }
-    return () => player.unregisterSubscriptions(panelId);
-  }, [player, panelId, activeTopics]);
+  }, [player, panelId, subscribedTopics]);
+
+  useEffect(() => () => player.unregisterSubscriptions(panelId), [player, panelId]);
+
+  // Passive deferred field detection for custom/unknown schemas on remote recordings:
+  // when a series has a topic but empty path, inspect the first live/backfilled message
+  // on `messageBus` instead of issuing an extra HTTP Range scan.
+  useEffect(() => {
+    if (!isPassiveRemote) return;
+    const pending = config.series.filter((series) => {
+      if (!series.topic || series.path.trim().length > 0) return false;
+      const info = topicByName.get(series.topic);
+      if (!info || !isPlottableTopic(info)) return false;
+      return !passiveDetectedRef.current.has(`${series.id}\0${series.topic}`);
+    });
+    if (pending.length === 0) return;
+
+    const primaryId = config.series[0]?.id;
+    const tryDetect = (seriesId: string, topic: string): boolean => {
+      const sample = messageBus.getLastMessage(topic)?.message;
+      if (sample === undefined) return false;
+      const key = `${seriesId}\0${topic}`;
+      passiveDetectedRef.current.add(key);
+      const schemaName = topicByName.get(topic)?.type;
+      const result = detectPlotSeriesForTopic({
+        topic,
+        schemaName,
+        sample,
+        existingSeriesId: seriesId,
+      });
+      if (result.series.some((entry) => entry.path.trim().length > 0)) {
+        setConfig((prev) => applyDetectedTopicToConfig(prev, seriesId, result, seriesId === primaryId));
+      }
+      return true;
+    };
+
+    const unsubscribes: Array<() => void> = [];
+    for (const series of pending) {
+      if (tryDetect(series.id, series.topic)) continue;
+      let done = false;
+      const unsub = messageBus.subscribeTopic(series.topic, () => {
+        if (done) return;
+        if (tryDetect(series.id, series.topic)) {
+          done = true;
+          unsub();
+        }
+      });
+      unsubscribes.push(unsub);
+    }
+    return () => {
+      for (const unsub of unsubscribes) unsub();
+    };
+  }, [config.series, isPassiveRemote, setConfig, topicByName]);
 
   useEffect(() => {
     const displayLabels = displaySeriesLabels(

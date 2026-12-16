@@ -319,22 +319,24 @@ export class IterablePlayer implements Player {
 
   private async _rebuildSubscriptions(): Promise<void> {
     const prevTopics = new Set(this._currentTopics());
+    const oldPairs = new Set(this._subscriptions.map((s) => `${s.subscriberId}\0${s.topic}`));
     const merged = Array.from(this._subscriptionsByPanel.values()).flat();
-    const oldSubscriptionSignature = this._subscriptions
-      .map((s) => `${s.subscriberId}\0${s.topic}`)
-      .sort()
-      .join("\n");
-    const newSubscriptionSignature = merged
-      .map((s) => `${s.subscriberId}\0${s.topic}`)
-      .sort()
-      .join("\n");
+    const newPairs = new Set(merged.map((s) => `${s.subscriberId}\0${s.topic}`));
 
-    const subscriptionsChanged = oldSubscriptionSignature !== newSubscriptionSignature;
+    const subscriptionsChanged =
+      oldPairs.size !== newPairs.size || Array.from(newPairs).some((pair) => !oldPairs.has(pair));
+    const newlySubscribedTopics = Array.from(
+      new Set(
+        merged
+          .filter((s) => !oldPairs.has(`${s.subscriberId}\0${s.topic}`))
+          .map((s) => s.topic),
+      ),
+    );
 
     this._subscriptions = merged;
     this._subscriberIdsByTopic = this._buildSubscriberIndex(merged);
-    await this._handleTopicSetChange(prevTopics);
-    if (subscriptionsChanged) {
+    const topicsChanged = await this._handleTopicSetChange(prevTopics);
+    if (subscriptionsChanged && !topicsChanged) {
       const epoch = this._advancePlaybackEpoch();
       await this._closePlaybackCursor();
       if (!this._isPlaybackEpochCurrent(epoch)) {
@@ -343,10 +345,11 @@ export class IterablePlayer implements Player {
       this._scheduleNextTick();
     }
 
-    // When subscriptions change while paused and player is ready, backfill the
-    // current position so panels receive data without requiring user interaction.
-    if (subscriptionsChanged && !this._isPlaying && this._initialization) {
-      await this._backfillCurrentTime();
+    // When subscriptions gain new (subscriber, topic) entries while paused and the player is ready,
+    // backfill only the newly subscribed topics so untouched panels (especially video cameras) are
+    // not re-read over remote links.
+    if (newlySubscribedTopics.length > 0 && !this._isPlaying && this._initialization) {
+      await this._backfillTopics(this._playbackEpoch, this._currentTime, newlySubscribedTopics);
     }
   }
 
@@ -421,7 +424,7 @@ export class IterablePlayer implements Player {
     });
   }
 
-  private async _handleTopicSetChange(previousTopics: ReadonlySet<string>): Promise<void> {
+  private async _handleTopicSetChange(previousTopics: ReadonlySet<string>): Promise<boolean> {
     const nextTopics = new Set(this._currentTopics());
     let topicsChanged = previousTopics.size !== nextTopics.size;
     if (!topicsChanged) {
@@ -433,14 +436,15 @@ export class IterablePlayer implements Player {
       }
     }
     if (!topicsChanged) {
-      return;
+      return false;
     }
     const epoch = this._advancePlaybackEpoch();
     await this._closePlaybackCursor();
     if (!this._isPlaybackEpochCurrent(epoch)) {
-      return;
+      return true;
     }
     this._scheduleNextTick();
+    return true;
   }
 
   private async _handleHighFrequencyConsumerChange(
@@ -485,11 +489,17 @@ export class IterablePlayer implements Player {
     onFramesDelivered?: () => void,
   ): Promise<void> {
     if (topics.length === 0) return;
-    const endForeground = this._backgroundReads.beginForeground();
+    // Only hold the foreground gate when this backfill actually includes frame topics
+    // (or when no high-frequency consumers exist at all). A non-frame-only backfill
+    // (e.g. a large map or newly switched Plot topic) must never starve other reads.
+    const holdForeground =
+      this._highFrequencyConsumersByTopic.size === 0
+      || topics.some((topic) => this._highFrequencyConsumersByTopic.has(topic));
+    const endForeground = holdForeground ? this._backgroundReads.beginForeground() : undefined;
     try {
       await this._backfillTopicsNow(epoch, time, topics, onFramesDelivered, endForeground);
     } finally {
-      endForeground();
+      endForeground?.();
     }
   }
 

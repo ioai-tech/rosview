@@ -71,6 +71,7 @@ export function pushPoint(
         lineStyle: series.lineStyle,
         lineSize: series.lineSize,
         enabled: series.enabled,
+        seriesConfigId: series.id,
       },
       points: [],
       pointIndexByX: new Map(),

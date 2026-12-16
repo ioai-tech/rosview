@@ -95,4 +95,29 @@ describe('detectPlotSeriesForTopic', () => {
     expect(result.series[0]?.path).toBe('position[:]');
     expect(getMessagesInTimeRange).not.toHaveBeenCalled();
   });
+
+  it('never issues a remote range scan for unknown schemas when passiveRemote is true', async () => {
+    const streamMessagesInTimeRange = vi.fn(async function* () {
+      yield [];
+    });
+    const getMessagesInTimeRange = vi.fn(async () => []);
+    const player = {
+      streamMessagesInTimeRange,
+      getMessagesInTimeRange,
+    } as unknown as Player;
+
+    const result = await buildSeriesForTopic({
+      topic: '/robot/target_ee_poses',
+      schemaName: 'geometry_msgs/PoseArray',
+      player,
+      startTime: { sec: 0, nsec: 0 },
+      endTime: { sec: 120, nsec: 0 },
+      existingSeriesId: 's1',
+      passiveRemote: true,
+    });
+
+    expect(result.series[0]?.topic).toBe('/robot/target_ee_poses');
+    expect(streamMessagesInTimeRange).not.toHaveBeenCalled();
+    expect(getMessagesInTimeRange).not.toHaveBeenCalled();
+  });
 });

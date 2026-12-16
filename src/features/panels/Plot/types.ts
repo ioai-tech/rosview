@@ -3,6 +3,11 @@ import type { Time } from '@/core/types/ros';
 import type { PlotLineStyle } from './defaults';
 import type { PlotDatasetWarning } from './plotWarnings';
 
+export interface PlotTimeInterval {
+  start: number;
+  end: number;
+}
+
 export interface PlotRuntimeSeries {
   key: string;
   label: string;
@@ -10,6 +15,8 @@ export interface PlotRuntimeSeries {
   lineStyle: PlotLineStyle;
   lineSize: number;
   enabled: boolean;
+  /** Owning PlotSeriesConfig.id (populated by accumulator for per-series metadata). */
+  seriesConfigId?: string;
   /** Physical unit inferred from the message schema; undefined when unknown. */
   unit?: string;
 }
@@ -24,6 +31,12 @@ export interface PlotDataset {
   warnings: PlotDatasetWarning[];
   /** Y-axis unit shared by every series; undefined when unknown or mixed-with-unknown. */
   yUnit?: string;
+  /**
+   * Disjoint sorted time intervals continuously loaded for each runtime series
+   * (aligned with `series`), populated in passive remote streaming mode so line
+   * gaps match actual unloaded segments even across sparse seeks or mixed cadences.
+   */
+  loadedRangesBySeries?: ReadonlyArray<ReadonlyArray<PlotTimeInterval>>;
 }
 
 export interface BuildPlotDatasetOptions {

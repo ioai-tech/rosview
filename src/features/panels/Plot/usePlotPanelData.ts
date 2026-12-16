@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { timeToSec } from '@/core/analysis/timeSeries';
+import { resolvePlotEventTimestamp, timeToSec } from '@/core/analysis/timeSeries';
 import { messageBus } from '@/core/pipeline/messageBus';
 import type { Player, ReadErrorKind } from '@/core/types/player';
 import { readErrorKind } from '@/core/players/readErrorKind';
@@ -16,8 +16,10 @@ import {
   plotEnabledSeriesKey,
   plotSeriesVisualKey,
 } from './plotConfigSelectors';
+import { isConfiguredSeries, quantizePlotX } from './plotPointCollector';
 import { readPlotRangeIncremental, type PlotRangeReadProgress } from './rangeReader';
 import type { PlotDatasetWarning } from './plotWarnings';
+import type { PlotTimeInterval } from './types';
 
 const MIN_DATASET_FLUSH_MS = 150;
 /** Coarser chart rebuild interval while playing so Plot updates never jank multi-camera video. */
@@ -34,8 +36,41 @@ const MAX_REMOTE_CONTIGUOUS_PIECES = 24;
 /** Bounded per-topic cache of passively observed playback messages for instant field/topic toggles. */
 const MAX_PASSIVE_CACHED_MESSAGES_PER_TOPIC = 20_000;
 const MAX_PASSIVE_CACHED_BINARY_BYTES = 4_096;
+/** Tolerance when bridging a paused frame at the playhead into the run that starts playing from it. */
+const PLAY_START_ANCHOR_TOLERANCE_SEC = 0.5;
+const INTERVAL_MERGE_EPSILON_SEC = 1e-3;
 
-const passiveHistoryByPlayer = new WeakMap<Player, Map<string, Map<string, MessageEvent>>>();
+interface PassiveCachedEntry {
+  event: MessageEvent;
+  /** Continuous-playback run id; paused backfills each get a fresh id so sparse seeks never bridge. */
+  runId: number;
+  receiveSec: number;
+}
+
+interface PassivePlayerHistory {
+  byTopic: Map<string, Map<string, PassiveCachedEntry>>;
+  nextRunId: number;
+  activePlayRunId: number | null;
+  lastPlayTimeSec: number | null;
+  playRunStartSec: number | null;
+}
+
+const passiveHistoryByPlayer = new WeakMap<Player, PassivePlayerHistory>();
+
+function getPassivePlayerHistory(player: Player): PassivePlayerHistory {
+  let history = passiveHistoryByPlayer.get(player);
+  if (!history) {
+    history = {
+      byTopic: new Map(),
+      nextRunId: 0,
+      activePlayRunId: null,
+      lastPlayTimeSec: null,
+      playRunStartSec: null,
+    };
+    passiveHistoryByPlayer.set(player, history);
+  }
+  return history;
+}
 
 function passiveMessageKey(event: MessageEvent): string {
   const receive = toNano(event.receiveTime).toString();
@@ -64,30 +99,70 @@ function hasLargeBinaryPayload(value: unknown, depth = 0): boolean {
   return false;
 }
 
-function getPassiveTopicCache(player: Player, topic: string): Map<string, MessageEvent> {
-  let byTopic = passiveHistoryByPlayer.get(player);
-  if (!byTopic) {
-    byTopic = new Map();
-    passiveHistoryByPlayer.set(player, byTopic);
-  }
-  let messages = byTopic.get(topic);
+function getPassiveTopicCache(player: Player, topic: string): Map<string, PassiveCachedEntry> {
+  const history = getPassivePlayerHistory(player);
+  let messages = history.byTopic.get(topic);
   if (!messages) {
     messages = new Map();
-    byTopic.set(topic, messages);
+    history.byTopic.set(topic, messages);
   }
   return messages;
 }
 
-function recordPassiveMessage(player: Player, event: MessageEvent): void {
-  if (hasLargeBinaryPayload(event.message)) return;
+/** Return the most recently cached passive message payload for `topic`, if any. */
+export function getLatestPassiveCachedMessage(player: Player, topic: string): unknown {
+  const cache = passiveHistoryByPlayer.get(player)?.byTopic.get(topic);
+  if (!cache || cache.size === 0) return undefined;
+  let latest: PassiveCachedEntry | undefined;
+  for (const entry of cache.values()) {
+    latest = entry;
+  }
+  return latest?.event.message;
+}
+
+/** Merge overlapping or touching `[start, end]` intervals into sorted disjoint ranges. */
+export function mergePlotTimeIntervals(intervals: ReadonlyArray<PlotTimeInterval>): PlotTimeInterval[] {
+  if (intervals.length === 0) return [];
+  const sorted = [...intervals].sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged: PlotTimeInterval[] = [{ start: sorted[0].start, end: sorted[0].end }];
+  for (let i = 1; i < sorted.length; i++) {
+    const next = sorted[i];
+    const last = merged[merged.length - 1];
+    if (next.start <= last.end + INTERVAL_MERGE_EPSILON_SEC) {
+      if (next.end > last.end) last.end = next.end;
+    } else {
+      merged.push({ start: next.start, end: next.end });
+    }
+  }
+  return merged;
+}
+
+function recordPassiveEntry(
+  player: Player,
+  event: MessageEvent,
+  runId: number,
+  receiveSec: number,
+  promoteExistingRun: boolean,
+): PassiveCachedEntry {
+  const entry: PassiveCachedEntry = { event, runId, receiveSec };
+  if (hasLargeBinaryPayload(event.message)) return entry;
   const cache = getPassiveTopicCache(player, event.topic);
   const key = passiveMessageKey(event);
-  if (cache.has(key)) return;
+  const existing = cache.get(key);
+  if (existing) {
+    // Re-observing a message during an active continuous playback run bridges it
+    // with the new run; paused backfills never overwrite an existing continuous run.
+    if (promoteExistingRun) {
+      existing.runId = runId;
+    }
+    return existing;
+  }
   if (cache.size >= MAX_PASSIVE_CACHED_MESSAGES_PER_TOPIC) {
     const oldest = cache.keys().next();
     if (!oldest.done) cache.delete(oldest.value);
   }
-  cache.set(key, event);
+  cache.set(key, entry);
+  return entry;
 }
 
 const EMPTY_DATASET: PlotDataset = {
@@ -177,6 +252,7 @@ export function usePlotPanelData({
     configRef.current = config;
   }, [config]);
   const accumulatorRef = useRef<PlotDatasetAccumulator | null>(null);
+  const buildDatasetSnapshotRef = useRef<(() => PlotDataset) | null>(null);
 
   const progressRef = useRef<PlotRangeReadProgress | null>(null);
   const progressFrameRef = useRef<number | null>(null);
@@ -229,7 +305,9 @@ export function usePlotPanelData({
       setError(null);
       lastDatasetFlushMsRef.current = 0;
 
+      const history = getPassivePlayerHistory(player);
       const activeTopicSet = new Set(stableActiveTopics);
+      const configuredSeries = config.series.filter(isConfiguredSeries);
       const accumulator = new PlotDatasetAccumulator(config, {
         forceDownsample: false,
         logStart: startTime,
@@ -240,20 +318,136 @@ export function usePlotPanelData({
       let disposed = false;
       let hasFlushedData = false;
       const seenKeys = new Set<string>();
+      const maxSeenKeys = MAX_PASSIVE_CACHED_MESSAGES_PER_TOPIC * Math.max(1, stableActiveTopics.length);
+      const runBoundsBySeriesId = new Map<string, Map<number, PlotTimeInterval>>();
+      const anchoredTopicsByRunId = new Map<number, Set<string>>();
 
-      const ingestBatch = (events: MessageEvent[]): boolean => {
+      const recordRunBoundForEvent = (event: MessageEvent, runId: number): void => {
+        if (config.xAxisMode !== 'timestamp') return;
+        for (const series of configuredSeries) {
+          if (series.topic !== event.topic) continue;
+          const x = quantizePlotX(
+            timeToSec(
+              resolvePlotEventTimestamp(event, series.timestampMode, startTime, endTime).time,
+            ),
+          );
+          if (!Number.isFinite(x)) continue;
+          let byRun = runBoundsBySeriesId.get(series.id);
+          if (!byRun) {
+            byRun = new Map();
+            runBoundsBySeriesId.set(series.id, byRun);
+          }
+          const existing = byRun.get(runId);
+          if (!existing) {
+            byRun.set(runId, { start: x, end: x });
+          } else {
+            if (x < existing.start) existing.start = x;
+            if (x > existing.end) existing.end = x;
+          }
+        }
+      };
+
+      const bridgePlayStartAnchor = (topic: string, runId: number): void => {
+        const anchorSec = history.playRunStartSec;
+        if (anchorSec == null) return;
+        let anchored = anchoredTopicsByRunId.get(runId);
+        if (!anchored) {
+          anchored = new Set();
+          anchoredTopicsByRunId.set(runId, anchored);
+        }
+        if (anchored.has(topic)) return;
+        anchored.add(topic);
+        const cache = history.byTopic.get(topic);
+        if (!cache) return;
+        for (const cached of cache.values()) {
+          if (Math.abs(cached.receiveSec - anchorSec) <= PLAY_START_ANCHOR_TOLERANCE_SEC) {
+            recordRunBoundForEvent(cached.event, runId);
+          }
+        }
+      };
+
+      const buildPassiveDataset = (): PlotDataset => {
+        const base = accumulator.buildDataset(enabledSeriesIdsRef.current, configRef.current);
+        if (configRef.current.xAxisMode !== 'timestamp' || base.series.length === 0) {
+          return base;
+        }
+        const mergedBySeriesId = new Map<string, PlotTimeInterval[]>();
+        for (const [seriesId, byRun] of runBoundsBySeriesId) {
+          mergedBySeriesId.set(seriesId, mergePlotTimeIntervals(Array.from(byRun.values())));
+        }
+        const loadedRangesBySeries = base.series.map((runtimeSeries) => {
+          const id = runtimeSeries.seriesConfigId ?? runtimeSeries.key.split(':')[0] ?? '';
+          return mergedBySeriesId.get(id) ?? [];
+        });
+        return { ...base, loadedRangesBySeries };
+      };
+      buildDatasetSnapshotRef.current = buildPassiveDataset;
+
+      const rememberSeenKey = (key: string): boolean => {
+        if (seenKeys.has(key)) return false;
+        if (seenKeys.size >= maxSeenKeys) {
+          const oldest = seenKeys.keys().next();
+          if (!oldest.done) seenKeys.delete(oldest.value);
+        }
+        seenKeys.add(key);
+        return true;
+      };
+
+      const ingestSeedEntries = (entries: PassiveCachedEntry[]): boolean => {
         const fresh: MessageEvent[] = [];
-        for (const event of events) {
-          if (!activeTopicSet.has(event.topic)) continue;
-          recordPassiveMessage(player, event);
-          const key = `${event.topic}|${passiveMessageKey(event)}`;
-          if (seenKeys.has(key)) continue;
-          seenKeys.add(key);
-          fresh.push(event);
+        for (const entry of entries) {
+          if (!activeTopicSet.has(entry.event.topic)) continue;
+          recordRunBoundForEvent(entry.event, entry.runId);
+          const key = `${entry.event.topic}|${passiveMessageKey(entry.event)}`;
+          if (!rememberSeenKey(key)) continue;
+          fresh.push(entry.event);
         }
         if (fresh.length === 0) return false;
         accumulator.append(fresh);
         return true;
+      };
+
+      const ingestBatch = (events: MessageEvent[]): boolean => {
+        const activeData = useMessagePipelineStore.getState().playerState.activeData;
+        const isPlaying = activeData?.isPlaying === true;
+        const speed = activeData?.speed ?? 1;
+        const maxContinuousStepSec = Math.max(1.5, Math.abs(speed) * 0.75);
+        const fresh: MessageEvent[] = [];
+        let updatedBounds = false;
+        for (const event of events) {
+          if (!activeTopicSet.has(event.topic)) continue;
+          const receiveSec = timeToSec(event.receiveTime);
+          let runId: number;
+          if (!isPlaying) {
+            runId = ++history.nextRunId;
+          } else {
+            if (
+              history.activePlayRunId == null
+              || (history.lastPlayTimeSec != null
+                && (receiveSec < history.lastPlayTimeSec - maxContinuousStepSec
+                  || receiveSec - history.lastPlayTimeSec > maxContinuousStepSec))
+            ) {
+              history.activePlayRunId = ++history.nextRunId;
+              history.playRunStartSec = receiveSec;
+            }
+            if (history.lastPlayTimeSec == null || receiveSec > history.lastPlayTimeSec) {
+              history.lastPlayTimeSec = receiveSec;
+            }
+            runId = history.activePlayRunId;
+            bridgePlayStartAnchor(event.topic, runId);
+          }
+          const stored = recordPassiveEntry(player, event, runId, receiveSec, isPlaying);
+          recordRunBoundForEvent(event, isPlaying ? runId : stored.runId);
+          updatedBounds = true;
+          const key = `${event.topic}|${passiveMessageKey(event)}`;
+          if (!rememberSeenKey(key)) continue;
+          fresh.push(event);
+        }
+        if (fresh.length > 0) {
+          accumulator.append(fresh);
+          return true;
+        }
+        return updatedBounds && isPlaying && accumulator.getMessageCount() > 0;
       };
 
       const flushPassiveDataset = () => {
@@ -263,7 +457,7 @@ export function usePlotPanelData({
         lastDatasetFlushMsRef.current = performance.now();
         hasFlushedData = accumulator.getMessageCount() > 0;
         setHasReceivedMessages(hasFlushedData);
-        setDataset(accumulator.buildDataset(enabledSeriesIdsRef.current, configRef.current));
+        setDataset(buildPassiveDataset());
       };
 
       const schedulePassiveFlush = () => {
@@ -282,22 +476,25 @@ export function usePlotPanelData({
       };
 
       // Seed from bounded per-player history + any message already sitting on messageBus.
-      const seed: MessageEvent[] = [];
+      const seedEntries: PassiveCachedEntry[] = [];
       for (const topic of stableActiveTopics) {
-        const cached = passiveHistoryByPlayer.get(player)?.get(topic);
+        const cached = history.byTopic.get(topic);
         if (cached) {
-          for (const event of cached.values()) seed.push(event);
+          for (const entry of cached.values()) seedEntries.push(entry);
         }
       }
+      const seededFromCache = ingestSeedEntries(seedEntries);
+      const busSeed: MessageEvent[] = [];
       if (panelId) {
         const subBatch = messageBus.getSubscriberMessages(panelId);
-        if (subBatch) seed.push(...subBatch);
+        if (subBatch) busSeed.push(...subBatch);
       }
       for (const topic of stableActiveTopics) {
         const last = messageBus.getLastMessage(topic);
-        if (last) seed.push(last);
+        if (last) busSeed.push(last);
       }
-      if (ingestBatch(seed)) {
+      const seededFromBus = busSeed.length > 0 ? ingestBatch(busSeed) : false;
+      if (seededFromCache || seededFromBus) {
         flushPassiveDataset();
       } else {
         setHasReceivedMessages(false);
@@ -305,6 +502,33 @@ export function usePlotPanelData({
       }
 
       const unsubscribes: Array<() => void> = [];
+      if (typeof player.subscribeCurrentTime === 'function') {
+        unsubscribes.push(
+          player.subscribeCurrentTime((time) => {
+            const activeData = useMessagePipelineStore.getState().playerState.activeData;
+            const isPlaying = activeData?.isPlaying === true;
+            const tSec = timeToSec(time);
+            if (!isPlaying) {
+              history.activePlayRunId = null;
+              history.lastPlayTimeSec = null;
+              history.playRunStartSec = null;
+              return;
+            }
+            const speed = activeData?.speed ?? 1;
+            const maxContinuousStepSec = Math.max(1.5, Math.abs(speed) * 0.75);
+            if (
+              history.activePlayRunId == null
+              || history.lastPlayTimeSec == null
+              || tSec < history.lastPlayTimeSec - 0.05
+              || tSec - history.lastPlayTimeSec > maxContinuousStepSec
+            ) {
+              history.activePlayRunId = ++history.nextRunId;
+              history.playRunStartSec = tSec;
+            }
+            history.lastPlayTimeSec = tSec;
+          }),
+        );
+      }
       if (panelId) {
         unsubscribes.push(
           messageBus.subscribeToMessages(panelId, () => {
@@ -332,6 +556,7 @@ export function usePlotPanelData({
         for (const unsub of unsubscribes) unsub();
         cancelDatasetFlush();
         accumulatorRef.current = null;
+        buildDatasetSnapshotRef.current = null;
       };
     }
 
@@ -355,6 +580,8 @@ export function usePlotPanelData({
       logEnd: endTime,
     });
     accumulatorRef.current = accumulator;
+    buildDatasetSnapshotRef.current = () =>
+      accumulator.buildDataset(enabledSeriesIdsRef.current, configRef.current);
 
     const flushDataset = () => {
       datasetFrameRef.current = null;
@@ -429,6 +656,7 @@ export function usePlotPanelData({
       }
       cancelDatasetFlush();
       accumulatorRef.current = null;
+      buildDatasetSnapshotRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- dataConfigKey captures data-affecting config fields
   }, [
@@ -450,17 +678,17 @@ export function usePlotPanelData({
   // Toggling series visibility (`series.enabled`) re-renders the dataset with
   // the new enabled filter without re-ingesting data.
   useEffect(() => {
-    const accumulator = accumulatorRef.current;
-    if (!accumulator) return;
-    setDataset(accumulator.buildDataset(enabledSeriesIdsRef.current, configRef.current));
+    const buildSnapshot = buildDatasetSnapshotRef.current;
+    if (!buildSnapshot) return;
+    setDataset(buildSnapshot());
   }, [enabledSeriesKey]);
 
   // Changing a series' visual config (line style/size/color/label) rebuilds the
   // dataset with the live visuals overlaid without re-ingesting data.
   useEffect(() => {
-    const accumulator = accumulatorRef.current;
-    if (!accumulator) return;
-    setDataset(accumulator.buildDataset(enabledSeriesIdsRef.current, configRef.current));
+    const buildSnapshot = buildDatasetSnapshotRef.current;
+    if (!buildSnapshot) return;
+    setDataset(buildSnapshot());
   }, [seriesVisualKey]);
 
   return {
