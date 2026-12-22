@@ -31,6 +31,7 @@ const SAME_IN_EVERY_LOCALE = new Set([
   'panels.audio.settings.field.audioInfoTopic.placeholder',
   'panels.pose.settings.field.targetFrame.placeholder',
   'panels.image.settings.field.topic.placeholder',
+  'panels.threeD.settings.field.urdfMeshBaseUrl.placeholder',
   'urdfDebug.meshBase.remotePlaceholder',
 ]);
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import agibotLikeRaw from '../../../test-fixtures/layouts/agibot-like.json';
 import multiCanvasRaw from '../../../test-fixtures/layouts/multi-canvas.json';
 import {
@@ -8,6 +8,7 @@ import {
   importFoxgloveLayout,
   mosaicToDockviewGrid,
   parseFoxgloveLayout,
+  restoreTabGroups,
   type FoxgloveLayoutData,
   type FoxgloveMosaicNode,
 } from './foxgloveLayout';
@@ -117,6 +118,115 @@ describe('mosaicToDockviewGrid', () => {
     // which in DockView's alternating grid requires a depth-2 wrap for the
     // first child's inner branch.
     expect(state.grid.root.type).toBe('branch');
+  });
+
+  it('assigns strictly unique leaf group ids before restoreTabGroups merges multi-panel tabGroups', () => {
+    const layout: FoxgloveMosaicNode = {
+      direction: 'row',
+      first: {
+        direction: 'column',
+        first: 'Plot!a',
+        second: 'Plot!b',
+      },
+      second: {
+        direction: 'column',
+        first: '3D!a',
+        second: {
+          direction: 'column',
+          first: 'RawMessages!a',
+          second: 'Audio!a',
+        },
+      },
+    };
+    const state = mosaicToDockviewGrid({
+      mosaic: layout,
+      panels: {
+        'Plot!a': { id: 'Plot!a', contentComponent: 'Plot' },
+        'Plot!b': { id: 'Plot!b', contentComponent: 'Plot' },
+        '3D!a': { id: '3D!a', contentComponent: '3D' },
+        'RawMessages!a': { id: 'RawMessages!a', contentComponent: 'RawMessages' },
+        'Audio!a': { id: 'Audio!a', contentComponent: 'Audio' },
+      },
+      tabGroups: {
+        'ef-desktop-plots': {
+          activePanelId: 'Plot!b',
+          panelIds: ['Plot!a', 'Plot!b'],
+        },
+        'ef-desktop-inspect': {
+          activePanelId: 'RawMessages!a',
+          panelIds: ['3D!a', 'RawMessages!a', 'Audio!a'],
+        },
+      },
+    });
+
+    const leaves: Array<{ id: string; views: string[]; activeView?: string }> = [];
+    const collectLeaves = (node: typeof state.grid.root) => {
+      if (node.type === 'leaf') {
+        leaves.push(node.data);
+        return;
+      }
+      for (const child of node.data) collectLeaves(child);
+    };
+    collectLeaves(state.grid.root);
+
+    expect(leaves).toHaveLength(5);
+    const leafIds = leaves.map((leaf) => leaf.id);
+    // Zero duplicate group ids across all leaves (prevents Dockview "Duplicate group id" warnings)
+    expect(new Set(leafIds).size).toBe(leafIds.length);
+    // Anchor panels preserve canonical group ids; every leaf's activeView matches its sole panel
+    const byPanel = new Map(leaves.map((leaf) => [leaf.views[0], leaf]));
+    expect(byPanel.get('Plot!a')?.id).toBe('ef-desktop-plots');
+    expect(byPanel.get('Plot!b')?.id).not.toBe('ef-desktop-plots');
+    expect(byPanel.get('3D!a')?.id).toBe('ef-desktop-inspect');
+    expect(byPanel.get('RawMessages!a')?.id).not.toBe('ef-desktop-inspect');
+    expect(byPanel.get('Audio!a')?.id).not.toBe('ef-desktop-inspect');
+    for (const leaf of leaves) {
+      expect(leaf.activeView).toBe(leaf.views[0]);
+    }
+  });
+});
+
+describe('restoreTabGroups', () => {
+  it('merges sibling panels into the first available anchor group and activates activePanelId', () => {
+    const groups = new Map<string, { id: string }>([
+      ['Plot!b', { id: 'ef-desktop-plots' }],
+      ['Plot!c', { id: 'ef-desktop-plots__tmp-1' }],
+    ]);
+    const moveCalls: Array<{ panelId: string; targetGroupId: string }> = [];
+    const activeCalls: string[] = [];
+
+    const makePanel = (id: string) => ({
+      id,
+      group: groups.get(id)!,
+      api: {
+        moveTo: vi.fn(({ group }: { group: { id: string } }) => {
+          moveCalls.push({ panelId: id, targetGroupId: group.id });
+          groups.set(id, group);
+        }),
+        setActive: vi.fn(() => {
+          activeCalls.push(id);
+        }),
+      },
+    });
+    const panelMap = new Map([
+      ['Plot!b', makePanel('Plot!b')],
+      ['Plot!c', makePanel('Plot!c')],
+    ]);
+
+    const fakeApi = {
+      getPanel: (id: string) => panelMap.get(id),
+    };
+
+    // Plot!a is missing/pruned: Plot!b becomes anchor, Plot!c merges into Plot!b's group.
+    restoreTabGroups(fakeApi as never, {
+      'ef-desktop-plots': {
+        activePanelId: 'Plot!c',
+        panelIds: ['Plot!a', 'Plot!b', 'Plot!c'],
+      },
+    });
+
+    expect(moveCalls).toEqual([{ panelId: 'Plot!c', targetGroupId: 'ef-desktop-plots' }]);
+    expect(activeCalls).toEqual(['Plot!c']);
   });
 });
 

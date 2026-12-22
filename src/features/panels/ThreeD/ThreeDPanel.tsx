@@ -44,6 +44,7 @@ import {
 import { extractPathPoints3 } from '@/features/panels/common/poseExtractors';
 import * as THREE from 'three';
 import { useRosViewTheme } from '@/features/viewer/RosViewProvider';
+import { resolveUrdfMeshUrl, useUrdfMeshBaseUrl } from '@/shared/ros/urdfMeshBase';
 
 import {
   applyFramePoses,
@@ -1235,63 +1236,8 @@ function extractOccupancyGridPoints(message: unknown): PointCloudData | null {
   return { positions: positionsArray, count: positionsArray.length / 3 };
 }
 
-// ── URDF mesh resolution (unchanged) ──────────────────────────────
+// ── URDF mesh warning deduplication ──────────────────────────────
 const warnedMeshUrls = new Set<string>();
-const DEFAULT_URDF_RESOURCE_BASE = 'https://assets.embodiflow.com/resources';
-const ENV_URDF_RESOURCE_BASE =
-  import.meta.env.VITE_ROSVIEW_URDF_PACKAGE_BASE?.trim() ||
-  import.meta.env.VITE_ROS_STUDIO_URDF_PACKAGE_BASE?.trim();
-
-function normalizeBase(base: string): string {
-  return base.endsWith('/') ? base.slice(0, -1) : base;
-}
-
-function dedupeResourcesPrefix(base: string, rawRelativePath: string): string {
-  const baseHasResourcesSuffix = /\/resources\/?$/i.test(base);
-  if (!baseHasResourcesSuffix) {
-    return rawRelativePath;
-  }
-  return rawRelativePath.replace(/^resources\/+/i, '');
-}
-
-function resolveUrdfMeshUrl(rawPath: string): string {
-  if (/^https?:\/\//i.test(rawPath)) return rawPath;
-  const globalConfig = window as Window & {
-    __ROSVIEW_URDF_PACKAGE_BASE__?: string;
-    __ROSVIEW_URDF_PACKAGE_BASES__?: Record<string, string>;
-    /** @deprecated Use `__ROSVIEW_URDF_PACKAGE_BASE__` */
-    __ROS_STUDIO_URDF_PACKAGE_BASE__?: string;
-    /** @deprecated Use `__ROSVIEW_URDF_PACKAGE_BASES__` */
-    __ROS_STUDIO_URDF_PACKAGE_BASES__?: Record<string, string>;
-  };
-  const defaultBase = normalizeBase(
-    globalConfig.__ROSVIEW_URDF_PACKAGE_BASE__ ||
-      globalConfig.__ROS_STUDIO_URDF_PACKAGE_BASE__ ||
-      ENV_URDF_RESOURCE_BASE ||
-      DEFAULT_URDF_RESOURCE_BASE,
-  );
-
-  if (rawPath.startsWith('/')) {
-    const absolutePath = rawPath.replace(/^\/+/, '');
-    const normalizedPath = dedupeResourcesPrefix(defaultBase, absolutePath);
-    return `${defaultBase}/${normalizedPath}`;
-  }
-  if (!rawPath.startsWith('package://')) return rawPath;
-
-  const packagePath = rawPath.slice('package://'.length);
-  const firstSlash = packagePath.indexOf('/');
-  const packageName = firstSlash >= 0 ? packagePath.slice(0, firstSlash) : packagePath;
-  const insidePackagePath = firstSlash >= 0 ? packagePath.slice(firstSlash + 1) : '';
-
-  const packageBase =
-    globalConfig.__ROSVIEW_URDF_PACKAGE_BASES__?.[packageName] ??
-    globalConfig.__ROS_STUDIO_URDF_PACKAGE_BASES__?.[packageName];
-  if (packageBase) {
-    const resolvedBase = normalizeBase(packageBase);
-    return insidePackagePath ? `${resolvedBase}/${insidePackagePath}` : resolvedBase;
-  }
-  return `${defaultBase}/${dedupeResourcesPrefix(defaultBase, packagePath)}`;
-}
 
 function warnMeshIssue(meshUrl: string, reason: string): void {
   const key = `${meshUrl}|${reason}`;
@@ -1303,6 +1249,7 @@ function warnMeshIssue(meshUrl: string, reason: string): void {
 interface RobotProps {
   player: Player;
   urdf: string;
+  resolveMeshUrl: (rawPath: string) => string;
   jointState: JointStateMsg | null;
   tfMessagesRef: React.MutableRefObject<TFMessage[]>;
   tfVersion: number;
@@ -1322,6 +1269,7 @@ const TF_COMPACT_THRESHOLD = 512;
 const RobotComponent: React.FC<RobotProps> = ({
   player,
   urdf,
+  resolveMeshUrl,
   jointState,
   tfMessagesRef,
   tfVersion,
@@ -1399,7 +1347,7 @@ const RobotComponent: React.FC<RobotProps> = ({
     void (async () => {
       try {
         const model = await buildRobotRenderable(urdf, {
-          resolveMeshUrl: resolveUrdfMeshUrl,
+          resolveMeshUrl,
           warn: warnMeshIssue,
           fallbackMeshColor,
           outlineColor: meshOutlineColor,
@@ -1440,7 +1388,7 @@ const RobotComponent: React.FC<RobotProps> = ({
     // every joint tick, fetching STL/DAE meshes repeatedly and leaking
     // BufferGeometry buffers.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [urdf, resetVersion, fallbackMeshColor, meshOutlineColor, onMeshLoadProgressChange]);
+  }, [urdf, resolveMeshUrl, resetVersion, fallbackMeshColor, meshOutlineColor, onMeshLoadProgressChange]);
 
   useEffect(() => {
     if (!robotModel) {
@@ -1707,6 +1655,16 @@ const Scene = ({
       .map((t: TopicInfo) => ({ topic: t.name, enabled: true, renderMode: 'auto' as const, color: skeleton.color }));
     return [...autoBody, ...autoMarkers];
   }, [topicSettings, topics, skeleton.color]);
+
+  const hostUrdfMeshBaseUrl = useUrdfMeshBaseUrl();
+  const resolveMeshUrl = useCallback(
+    (rawPath: string) =>
+      resolveUrdfMeshUrl(rawPath, {
+        panelMeshBaseUrl: urdf.meshBaseUrl,
+        propMeshBaseUrl: hostUrdfMeshBaseUrl,
+      }),
+    [urdf.meshBaseUrl, hostUrdfMeshBaseUrl],
+  );
 
   // Pick the URDF topic to subscribe to. When `urdf.sourceType === 'topic'`:
   //   - an empty `urdf.topic` means auto-detect (legacy behaviour);
@@ -2114,6 +2072,7 @@ const Scene = ({
         <Robot
           player={player}
           urdf={urdfText}
+          resolveMeshUrl={resolveMeshUrl}
           jointState={jointState}
           tfMessagesRef={tfMessagesRef}
           tfVersion={tfVersion}

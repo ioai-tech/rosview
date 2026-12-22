@@ -43,6 +43,17 @@ export interface RosViewerProps {
    * empty labels, display exactly as without this prop.
    */
   topicLabels?: Readonly<Record<string, string>>;
+  /**
+   * Optional base URL used to resolve `package://` and root-relative URDF mesh paths in the 3D
+   * panel (for example `https://assets.example.com/resources` or `/urdf-meshes`).
+   *
+   * When unset or empty (the default), ROSView makes zero external network requests for
+   * `package://` meshes. A per-panel URL configured in the 3D panel settings takes precedence
+   * over this prop; build-time env (`VITE_ROSVIEW_URDF_MESH_BASE_URL` /
+   * `VITE_ROSVIEW_URDF_PACKAGE_BASE`) and `window.__ROSVIEW_URDF_PACKAGE_BASE__` serve as
+   * lower-precedence fallbacks when explicitly set.
+   */
+  urdfMeshBaseUrl?: string;
   /** CSS class applied to the outermost container element. */
   className?: string;
   /** Inline styles applied to the outermost container element. */

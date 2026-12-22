@@ -249,44 +249,64 @@ export interface MosaicToDockviewInput {
 export function mosaicToDockviewGrid(input: MosaicToDockviewInput): DockviewSerializedState {
   const rootDirection = typeof input.mosaic === 'string' ? 'row' : input.mosaic.direction;
   const rootOrientation = directionToOrientation(rootDirection);
+  const mosaicPanelIds = new Set(collectMosaicPanelIds(input.mosaic));
 
-  // panelId -> groupId; filled in on the fly so multiple panels within the
-  // same tab group share the same DockView group.
+  // Every leaf in DockView's serialized grid MUST carry a strictly unique
+  // group id — otherwise `DockviewApi.fromJSON` logs `Duplicate group id`
+  // warnings before `restoreTabGroups` merges tabbed panels into one group.
+  // Assign the canonical tab-group id to the group's anchor panel (first
+  // panel from `snapshot.panelIds` present in the mosaic) and unique
+  // temporary leaf ids to all remaining sibling panels.
   const panelIdToGroup = new Map<string, string>();
+  const anchorPanelToGroup = new Map<string, string>();
+  const reservedGroupIds = new Set<string>();
   if (input.tabGroups) {
     for (const [groupId, snapshot] of Object.entries(input.tabGroups)) {
+      reservedGroupIds.add(groupId);
+      let anchorAssigned = false;
       for (const panelId of snapshot.panelIds) {
         panelIdToGroup.set(panelId, groupId);
+        if (!anchorAssigned && mosaicPanelIds.has(panelId) && !anchorPanelToGroup.has(panelId)) {
+          anchorPanelToGroup.set(panelId, groupId);
+          anchorAssigned = true;
+        }
       }
     }
   }
 
-  // A leaf in Mosaic maps to either a single-panel group or, when multiple
-  // adjacent sibling leaves share a tabGroup, folds into one shared group.
-  // For simplicity we emit one leaf per id here; when tab groups are present
-  // we dedupe leaves that map to the same group id before folding.
-  const groupActive = new Map<string, string>();
-  if (input.tabGroups) {
-    for (const [groupId, snapshot] of Object.entries(input.tabGroups)) {
-      if (snapshot.activePanelId) {
-        groupActive.set(groupId, snapshot.activePanelId);
-      }
+  const usedGroupIds = new Set<string>();
+  let tempLeafCounter = 0;
+
+  function allocateUniqueLeafId(prefix?: string): string {
+    const base = prefix ? `${prefix}__tmp` : `group-${randomGroupId()}`;
+    let candidate = prefix ? `${base}-${++tempLeafCounter}` : base;
+    while (usedGroupIds.has(candidate) || reservedGroupIds.has(candidate)) {
+      candidate = `${base}-${++tempLeafCounter}-${randomGroupId()}`;
     }
+    usedGroupIds.add(candidate);
+    return candidate;
   }
 
   function leafForPanel(panelId: string): DockviewSerializedLeaf {
-    const groupId = panelIdToGroup.get(panelId) ?? `group-${randomGroupId()}`;
-    // When imported as a fresh layout, every panel gets its own DockView
-    // group. Later `restoreTabGroups` (runtime-only) merges them using api.moveGroup.
-    const views = [panelId];
-    const active = groupActive.get(groupId) ?? panelId;
+    // When imported as a fresh layout, every panel gets its own temporary
+    // DockView group with a unique id. Later `restoreTabGroups` (runtime-only)
+    // merges sibling panels into the anchor panel's group and restores the
+    // active tab.
+    const canonicalGroupId = anchorPanelToGroup.get(panelId);
+    let leafGroupId: string;
+    if (canonicalGroupId && !usedGroupIds.has(canonicalGroupId)) {
+      usedGroupIds.add(canonicalGroupId);
+      leafGroupId = canonicalGroupId;
+    } else {
+      leafGroupId = allocateUniqueLeafId(panelIdToGroup.get(panelId));
+    }
     return {
       type: 'leaf',
       size: 1,
       data: {
-        id: groupId,
-        views,
-        activeView: active,
+        id: leafGroupId,
+        views: [panelId],
+        activeView: panelId,
       },
     };
   }
@@ -712,17 +732,17 @@ export function restoreTabGroups(
   tabGroups: Record<string, FoxgloveTabGroupSnapshot>,
 ): void {
   for (const snapshot of Object.values(tabGroups)) {
-    const [first, ...rest] = snapshot.panelIds;
-    if (!first || rest.length === 0) continue;
-    const anchor = api.getPanel(first);
-    if (!anchor) continue;
-    for (const panelId of rest) {
-      const panel = api.getPanel(panelId);
-      if (!panel) continue;
+    const panels = snapshot.panelIds
+      .map((panelId) => api.getPanel(panelId))
+      .filter((panel): panel is NonNullable<typeof panel> => panel != null);
+    const [anchor, ...rest] = panels;
+    if (!anchor || rest.length === 0) continue;
+    for (const panel of rest) {
+      if (panel.group === anchor.group) continue;
       try {
         panel.api.moveTo({ group: anchor.group });
       } catch (error) {
-        console.warn('[foxgloveLayout] Failed to restore tab group for', panelId, error);
+        console.warn('[foxgloveLayout] Failed to restore tab group for', panel.id, error);
       }
     }
     if (snapshot.activePanelId) {

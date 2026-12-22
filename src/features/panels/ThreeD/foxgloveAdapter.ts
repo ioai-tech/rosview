@@ -81,6 +81,7 @@ function deriveUrdfFromLayers(config: FoxgloveConfig): UrdfSource | undefined {
       topic: topicFromParam,
       url: typeof value.url === 'string' ? value.url : base.url,
       fileContent: base.fileContent,
+      meshBaseUrl: base.meshBaseUrl,
     };
   }
   return undefined;
@@ -93,7 +94,9 @@ function fromConfig(config: FoxgloveConfig): FoxgloveAdapterDecoded<ThreeDConfig
   const merged: ThreeDConfig = {
     ...parsed,
     showGrid: fromGrid ?? parsed.showGrid,
-    urdf: fromUrdf ?? parsed.urdf,
+    urdf: fromUrdf
+      ? { ...fromUrdf, meshBaseUrl: parsed.urdf.meshBaseUrl ?? fromUrdf.meshBaseUrl }
+      : parsed.urdf,
   };
   const title = typeof config[FOXGLOVE_PANEL_TITLE_KEY] === 'string'
     ? (config[FOXGLOVE_PANEL_TITLE_KEY])

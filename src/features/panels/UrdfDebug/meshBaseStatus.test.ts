@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildMeshReferenceStatuses,
   dedupeMeshReferences,
@@ -56,4 +56,44 @@ describe('meshBaseStatus', () => {
     ]);
     expect(summary).toEqual({ ok: 1, failed: 1, total: 2 });
   });
+
+  it('never falls back to an external CDN and skips network fetches when unset', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const localResolver = createMeshResolver({
+        strategy: 'localUpload',
+        localUrls: new Map(),
+      });
+      expect(localResolver('package://yam_linear_4310_ros2/model/meshes/gripper.stl')).toBe(
+        'package://yam_linear_4310_ros2/model/meshes/gripper.stl',
+      );
+      expect(localResolver('/resources/Unitree_G1/meshes/pelvis.STL')).toBe(
+        '/resources/Unitree_G1/meshes/pelvis.STL',
+      );
+
+      const statuses = await buildMeshReferenceStatuses({
+        meshReferences: ['package://yam_linear_4310_ros2/model/meshes/gripper.stl'],
+        resolveMeshUrl: localResolver,
+        strategy: 'localUpload',
+      });
+      expect(statuses[0]?.status).toBe('missing');
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      const explicitDefaultResolver = createMeshResolver({
+        strategy: 'localUpload',
+        localUrls: new Map(),
+        defaultRemoteBase: 'https://internal.example.com/resources/',
+      });
+      expect(explicitDefaultResolver('package://xArm7/meshes/base.stl')).toBe(
+        'https://internal.example.com/resources/xArm7/meshes/base.stl',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });

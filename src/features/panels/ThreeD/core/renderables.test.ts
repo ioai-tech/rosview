@@ -230,6 +230,30 @@ describe('buildRobotRenderable mesh formats', () => {
     expect(warnings.some((reason) => reason.includes('unsupported mesh format'))).toBe(true);
     disposeRobotRenderable(model);
   });
+
+  it('skips meshes silently without fetch or warning when resolveMeshUrl returns empty', async () => {
+    const warnings: string[] = [];
+    const model = await buildRobotRenderable(MESH_URDF('package://yam_linear_4310_ros2/model/meshes/gripper.stl'), {
+      resolveMeshUrl: () => '',
+      warn: (url, reason) => warnings.push(`${url}:${reason}`),
+    });
+    expect(model.frameObjects).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(warnings).toEqual([]);
+    disposeRobotRenderable(model);
+  });
+
+  it('skips unresolved package:// URLs without calling fetch', async () => {
+    const warnings: string[] = [];
+    const model = await buildRobotRenderable(MESH_URDF('package://robot/meshes/link.stl'), {
+      resolveMeshUrl: (path) => path,
+      warn: (_url, reason) => warnings.push(reason),
+    });
+    expect(model.frameObjects).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(warnings.some((reason) => reason.includes('unresolved package://'))).toBe(true);
+    disposeRobotRenderable(model);
+  });
 });
 
 function getFirstMeshRootRotation(model: Awaited<ReturnType<typeof buildRobotRenderable>>): number {

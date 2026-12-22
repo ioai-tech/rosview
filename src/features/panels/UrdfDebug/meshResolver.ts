@@ -1,4 +1,9 @@
 import type { MeshStrategy } from './recipe';
+import {
+  getEnvUrdfMeshBaseUrl,
+  getGlobalUrdfMeshConfig,
+  normalizeUrdfMeshBaseUrl,
+} from '@/shared/ros/urdfMeshBase';
 
 export type MeshResolverOptions = {
   strategy: MeshStrategy;
@@ -7,8 +12,6 @@ export type MeshResolverOptions = {
   localUrls: Map<string, string>;
   defaultRemoteBase?: string;
 };
-
-const DEFAULT_REMOTE_BASE = 'https://assets.embodiflow.com/resources';
 
 function normalizeBase(base: string): string {
   return base.endsWith('/') ? base.slice(0, -1) : base;
@@ -53,19 +56,12 @@ export function revokeMeshUrlMap(map: Map<string, string>): void {
 }
 
 export function createMeshResolver(options: MeshResolverOptions): (rawPath: string) => string {
-  const globalConfig = typeof window !== 'undefined'
-    ? (window as Window & {
-        __ROS_STUDIO_URDF_PACKAGE_BASE__?: string;
-        __ROS_STUDIO_URDF_PACKAGE_BASES__?: Record<string, string>;
-      })
-    : undefined;
-  const envBase = import.meta.env.VITE_ROS_STUDIO_URDF_PACKAGE_BASE?.trim();
-  const defaultBase = normalizeBase(
-    options.defaultRemoteBase ??
-      globalConfig?.__ROS_STUDIO_URDF_PACKAGE_BASE__ ??
-      envBase ??
-      DEFAULT_REMOTE_BASE,
-  );
+  const globalConfig = getGlobalUrdfMeshConfig();
+  const defaultBase =
+    normalizeUrdfMeshBaseUrl(options.defaultRemoteBase) ||
+    normalizeUrdfMeshBaseUrl(globalConfig?.__ROSVIEW_URDF_PACKAGE_BASE__) ||
+    normalizeUrdfMeshBaseUrl(globalConfig?.__ROS_STUDIO_URDF_PACKAGE_BASE__) ||
+    getEnvUrdfMeshBaseUrl();
 
   return (rawPath: string) => {
     if (/^https?:\/\//i.test(rawPath)) return rawPath;
@@ -87,7 +83,7 @@ export function createMeshResolver(options: MeshResolverOptions): (rawPath: stri
       if (remoteBaseApplied && options.packageBaseUrl) {
         return `${normalizeBase(options.packageBaseUrl)}/${absolutePath}`;
       }
-      if (options.strategy !== 'packageBaseUrl') {
+      if (defaultBase && options.strategy !== 'packageBaseUrl') {
         return `${defaultBase}/${absolutePath}`;
       }
       return rawPath;
@@ -114,10 +110,16 @@ export function createMeshResolver(options: MeshResolverOptions): (rawPath: stri
         return rawPath;
       }
 
-      const packageBase = globalConfig?.__ROS_STUDIO_URDF_PACKAGE_BASES__?.[packageName];
+      const packageBase = normalizeUrdfMeshBaseUrl(
+        globalConfig?.__ROSVIEW_URDF_PACKAGE_BASES__?.[packageName] ??
+          globalConfig?.__ROS_STUDIO_URDF_PACKAGE_BASES__?.[packageName],
+      );
       if (packageBase) {
-        const resolvedBase = normalizeBase(packageBase);
-        return insidePackagePath ? `${resolvedBase}/${insidePackagePath}` : resolvedBase;
+        return insidePackagePath ? `${packageBase}/${insidePackagePath}` : packageBase;
+      }
+
+      if (!defaultBase) {
+        return rawPath;
       }
 
       if (options.packageName && packageName !== options.packageName) {

@@ -429,7 +429,14 @@ async function loadMeshObject(
 ): Promise<THREE.Object3D | undefined> {
   const geometry = visual.geometry as UrdfGeometryMesh;
   const sourcePath = geometry.filename;
-  const meshUrl = options.resolveMeshUrl(sourcePath);
+  const meshUrl = options.resolveMeshUrl(sourcePath).trim();
+  if (!meshUrl) {
+    return undefined;
+  }
+  if (/^package:\/\//i.test(meshUrl)) {
+    options.warn(meshUrl, `unresolved package:// mesh URL (source: ${sourcePath})`);
+    return undefined;
+  }
   const format = resolveMeshFormat(sourcePath, meshUrl);
 
   const asset = await loadMeshAsset(meshUrl, format);

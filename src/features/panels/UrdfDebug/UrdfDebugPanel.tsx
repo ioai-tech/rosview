@@ -38,6 +38,7 @@ import {
   readUrdfStringFromMessage,
 } from './urdfAnalysis';
 import { generatePythonScript, generateTypeScriptScript } from './scriptTemplates';
+import { useUrdfMeshBaseUrl } from '@/shared/ros/urdfMeshBase';
 
 export interface UrdfDebugPanelProps {
   player: Player;
@@ -251,6 +252,7 @@ export const UrdfDebugPanel: React.FC<UrdfDebugPanelProps> = ({
     if (jointDescriptorsResult.error) setLastError(jointDescriptorsResult.error);
   }, [jointDescriptorsResult.error]);
 
+  const hostUrdfMeshBaseUrl = useUrdfMeshBaseUrl();
   const resolveMeshUrl = useMemo(
     () =>
       createMeshResolver({
@@ -258,8 +260,9 @@ export const UrdfDebugPanel: React.FC<UrdfDebugPanelProps> = ({
         packageName: config.packageName,
         packageBaseUrl: config.packageBaseUrl,
         localUrls: localMeshUrls,
+        defaultRemoteBase: hostUrdfMeshBaseUrl || undefined,
       }),
-    [config.meshStrategy, config.packageName, config.packageBaseUrl, localMeshUrls],
+    [config.meshStrategy, config.packageName, config.packageBaseUrl, localMeshUrls, hostUrdfMeshBaseUrl],
   );
 
   const handleUrdfUpload = useCallback(

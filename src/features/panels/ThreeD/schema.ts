@@ -63,6 +63,7 @@ function parseUrdfSource(input: unknown): UrdfSource {
     topic: topicFromLegacyParam,
     url: typeof input.url === 'string' ? input.url : base.url,
     fileContent: typeof input.fileContent === 'string' ? input.fileContent : base.fileContent,
+    meshBaseUrl: typeof input.meshBaseUrl === 'string' ? input.meshBaseUrl.trim() : base.meshBaseUrl,
   };
 }
 

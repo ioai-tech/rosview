@@ -84,4 +84,31 @@ describe('threeDFoxgloveAdapter', () => {
     expect(exported.followMode).toBe('follow-none');
     expect(exported.scene).toEqual({ meshUpAxis: 'y_up' });
   });
+
+  it('preserves urdf.meshBaseUrl across fromConfig and toConfig', () => {
+    const decoded = threeDFoxgloveAdapter.fromConfig({
+      urdf: {
+        sourceType: 'topic',
+        topic: '/robot_description',
+        meshBaseUrl: '  https://meshes.internal/resources  ',
+      },
+      layers: {
+        'urdf-1': {
+          layerId: 'foxglove.Urdf',
+          sourceType: 'topic',
+          topic: '/robot_description',
+        },
+      },
+    });
+    expect(decoded.config.urdf.meshBaseUrl).toBe('https://meshes.internal/resources');
+
+    const exported = threeDFoxgloveAdapter.toConfig({
+      config: decoded.config,
+      extras: decoded.extras,
+      title: decoded.title,
+    });
+    expect((exported.urdf as { meshBaseUrl?: string }).meshBaseUrl).toBe(
+      'https://meshes.internal/resources',
+    );
+  });
 });

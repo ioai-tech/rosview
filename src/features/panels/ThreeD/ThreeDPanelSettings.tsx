@@ -1,5 +1,10 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useIntl } from 'react-intl';
+import {
+  normalizeUrdfMeshBaseUrl,
+  resolveEffectiveUrdfMeshBaseUrl,
+  useUrdfMeshBaseUrl,
+} from '@/shared/ros/urdfMeshBase';
 import type { PanelSettingsContext } from '../framework/types';
 import {
   FileInput,
@@ -22,6 +27,43 @@ export function ThreeDPanelSettings({
 }: PanelSettingsContext<ThreeDConfig>): React.ReactNode {
   const { formatMessage } = useIntl();
   const { urdf } = config;
+  const hostUrdfMeshBaseUrl = useUrdfMeshBaseUrl();
+  const inheritedMeshBaseUrl = resolveEffectiveUrdfMeshBaseUrl({
+    propMeshBaseUrl: hostUrdfMeshBaseUrl,
+  });
+  const savedMeshBaseUrl = urdf.meshBaseUrl ?? '';
+  const [meshBaseDraft, setMeshBaseDraft] = useState(savedMeshBaseUrl);
+  const [meshBaseError, setMeshBaseError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMeshBaseDraft(savedMeshBaseUrl);
+    setMeshBaseError(null);
+  }, [savedMeshBaseUrl]);
+
+  const handleApplyMeshBase = () => {
+    const trimmed = meshBaseDraft.trim();
+    if (!trimmed) {
+      setMeshBaseError(null);
+      setMeshBaseDraft('');
+      setConfig({ ...config, urdf: { ...urdf, meshBaseUrl: '' } });
+      return;
+    }
+    const normalized = normalizeUrdfMeshBaseUrl(trimmed);
+    if (!normalized) {
+      setMeshBaseError(formatMessage({ id: 'panels.threeD.settings.field.urdfMeshBaseUrl.invalid' }));
+      return;
+    }
+    setMeshBaseError(null);
+    setMeshBaseDraft(normalized);
+    setConfig({ ...config, urdf: { ...urdf, meshBaseUrl: normalized } });
+  };
+
+  const handleClearMeshBase = () => {
+    setMeshBaseError(null);
+    setMeshBaseDraft('');
+    setConfig({ ...config, urdf: { ...urdf, meshBaseUrl: '' } });
+  };
+
   const preview = urdf.fileContent ? urdf.fileContent.slice(0, 4000) : '';
 
   const urdfSourceOptions = [
@@ -179,6 +221,63 @@ export function ThreeDPanelSettings({
             )}
           </>
         )}
+
+        <SettingsField
+          label={formatMessage({ id: 'panels.threeD.settings.field.urdfMeshBaseUrl.label' })}
+          help={formatMessage({ id: 'panels.threeD.settings.field.urdfMeshBaseUrl.help' })}
+        >
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                aria-label={formatMessage({ id: 'panels.threeD.settings.field.urdfMeshBaseUrl.label' })}
+                value={meshBaseDraft}
+                placeholder={
+                  inheritedMeshBaseUrl ||
+                  formatMessage({ id: 'panels.threeD.settings.field.urdfMeshBaseUrl.placeholder' })
+                }
+                onChange={(event) => {
+                  setMeshBaseDraft(event.target.value);
+                  if (meshBaseError) setMeshBaseError(null);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    handleApplyMeshBase();
+                  }
+                }}
+                className="flex-1 min-w-0 border border-input rounded-sm bg-background px-2 py-1 text-xs font-mono focus:outline-hidden focus:ring-2 focus:ring-ring/40"
+              />
+              <button
+                type="button"
+                onClick={handleApplyMeshBase}
+                className="shrink-0 rounded-sm border border-input bg-secondary px-2 py-1 text-xs text-secondary-foreground hover:bg-secondary/80"
+              >
+                {formatMessage({ id: 'panels.threeD.settings.field.urdfMeshBaseUrl.apply' })}
+              </button>
+              {(savedMeshBaseUrl || meshBaseDraft) && (
+                <button
+                  type="button"
+                  onClick={handleClearMeshBase}
+                  className="shrink-0 rounded-sm border border-input bg-background px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  {formatMessage({ id: 'panels.threeD.settings.field.urdfMeshBaseUrl.clear' })}
+                </button>
+              )}
+            </div>
+            {meshBaseError && (
+              <div className="text-[11px] text-destructive">{meshBaseError}</div>
+            )}
+            {!savedMeshBaseUrl && inheritedMeshBaseUrl && (
+              <div className="text-[11px] text-muted-foreground break-all">
+                {formatMessage(
+                  { id: 'panels.threeD.settings.field.urdfMeshBaseUrl.inherited' },
+                  { url: inheritedMeshBaseUrl },
+                )}
+              </div>
+            )}
+          </div>
+        </SettingsField>
 
       </SettingsSection>
       <SettingsSection

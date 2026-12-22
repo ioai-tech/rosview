@@ -15,6 +15,12 @@ export interface UrdfSource {
   topic: string;
   url: string;
   fileContent: string;
+  /**
+   * Optional per-panel base URL for resolving `package://` and root-relative URDF mesh paths
+   * (e.g. `https://host/resources` or `/urdf-meshes`). Takes precedence over host prop / env
+   * defaults; when empty and no host/env base is configured, external mesh fetches are disabled.
+   */
+  meshBaseUrl?: string;
 }
 
 export interface ThreeDConfig {
@@ -63,6 +69,7 @@ export const defaultUrdfSource = (): UrdfSource => ({
   topic: '',
   url: '',
   fileContent: '',
+  meshBaseUrl: '',
 });
 
 export const defaultThreeDConfig = (): ThreeDConfig => ({
