@@ -2591,3 +2591,542 @@ describe('IterablePlayer frame-priority reads and the window gate', () => {
     }
   });
 });
+
+describe('IterablePlayer unified pacing, monotonicity, and low/high-FPS smoothness', () => {
+  it('supports sampling FPS up to 60 FPS', async () => {
+    const player = new IterablePlayer(makeSource([]));
+    await player.initialize({});
+
+    player.setSamplingFps(60);
+    expect(player.getSamplingFps()).toBe(60);
+
+    player.setSamplingFps(120);
+    expect(player.getSamplingFps()).toBe(60);
+
+    player.close();
+  });
+
+  it('paces slow high-bitrate playback without backward frame jumps or latched-topic backfill storms', async () => {
+    const clock = installFakePlaybackClock();
+    const CAM = '/camera/head/compressed';
+    const LATCHED = '/tf_static';
+    const init: Initialization = {
+      topics: [
+        { name: CAM, type: 'sensor_msgs/CompressedImage' },
+        { name: LATCHED, type: 'tf2_msgs/TFMessage' },
+      ],
+      datatypes: {},
+      start: { sec: 0, nsec: 0 },
+      end: { sec: 20, nsec: 0 },
+      publishersByTopic: {},
+      topicStats: {
+        [CAM]: { messageCount: 1200, frequency: 60, durationSec: 20 },
+        [LATCHED]: { messageCount: 1, frequency: 0 },
+      },
+      problems: [],
+    };
+    const source = makeSource([
+      { ...makeImageMessageAtMs(0), topic: CAM },
+      { ...makeImageMessageAtMs(0), topic: LATCHED },
+    ]);
+    vi.mocked(source.initialize).mockResolvedValueOnce(init);
+
+    let cursorMs = 0;
+    const cursor = {
+      nextBatch: vi.fn(async () => []),
+      nextBatchWithStatus: vi.fn(async () => {
+        // Simulate 0.3x read speed: each batch advances media time by only 30 ms.
+        cursorMs += 30;
+        const m = { ...makeImageMessageAtMs(cursorMs), topic: CAM };
+        return {
+          messages: [m],
+          status: 'data' as const,
+          readThroughTime: m.receiveTime,
+          queuedDurationMs: 0,
+          queuedMessages: 0,
+        };
+      }),
+      end: vi.fn(async () => undefined),
+    };
+    vi.mocked(source.getMessageCursor).mockResolvedValue(cursor as never);
+
+    const player = new IterablePlayer(source);
+    const deliveredCamMs: number[] = [];
+    try {
+      await player.initialize({});
+      player.registerHighFrequencyConsumer('Image!1:image-main', {
+        topic: CAM,
+        panelId: 'Image!1',
+        lane: 'video',
+        mode: 'latest',
+        onLatestMessage: (m) => {
+          deliveredCamMs.push(m.receiveTime.sec * 1000 + Math.round(m.receiveTime.nsec / 1e6));
+        },
+      });
+      player.registerSubscriptions('3D!1', [{ topic: LATCHED, subscriberId: '3D!1' }]);
+      await flushAsyncWork();
+
+      vi.mocked(source.getBackfillMessages).mockClear();
+      deliveredCamMs.length = 0;
+
+      player.play();
+      // Drive 4 seconds of wall time in 100 ms steps while cursor only produces 30 ms per batch.
+      for (let t = 100; t <= 4000; t += 100) {
+        clock.now = t;
+        clock.runNextRaf();
+        await flushAsyncWork();
+      }
+
+      // Zero periodic backfill storms during playback (neither cameras nor latched /tf_static).
+      expect(source.getBackfillMessages).not.toHaveBeenCalled();
+
+      // Delivered camera timestamps must be strictly non-decreasing (zero backward flicker!).
+      expect(deliveredCamMs.length).toBeGreaterThan(5);
+      for (let i = 1; i < deliveredCamMs.length; i++) {
+        expect(deliveredCamMs[i]).toBeGreaterThanOrEqual(deliveredCamMs[i - 1]);
+      }
+
+      // Playhead must stay paced near the cursor frontier instead of running seconds ahead.
+      const playheadMs =
+        player.getCurrentTime()!.sec * 1000 + Math.round(player.getCurrentTime()!.nsec / 1e6);
+      expect(playheadMs - cursorMs).toBeLessThanOrEqual(350);
+    } finally {
+      player.close();
+      clock.restore();
+    }
+  });
+
+  it('enters buffering after 500 ms of repeated 50 ms starved batches and recovers cleanly', async () => {
+    const clock = installFakePlaybackClock();
+    const source = makeSource([makeImageMessageAtMs(0)]);
+    let starved = true;
+    const cursor = {
+      nextBatch: vi.fn(async () => []),
+      nextBatchWithStatus: vi.fn(async () => {
+        if (starved) {
+          return {
+            messages: [],
+            status: 'starved' as const,
+            queuedDurationMs: 0,
+            queuedMessages: 0,
+          };
+        }
+        const m = makeImageMessageAtMs(200);
+        return {
+          messages: [m],
+          status: 'data' as const,
+          readThroughTime: m.receiveTime,
+          queuedDurationMs: 0,
+          queuedMessages: 0,
+        };
+      }),
+      end: vi.fn(async () => undefined),
+    };
+    vi.mocked(source.getMessageCursor).mockResolvedValue(cursor as never);
+
+    const player = new IterablePlayer(source);
+    let latestState: PlayerState | undefined;
+    try {
+      player.setListener((s) => (latestState = s));
+      await player.initialize({});
+      player.registerSubscriptions('panel', [{ topic: TOPIC, subscriberId: 'panel' }]);
+      await flushAsyncWork();
+      player.play();
+
+      for (let t = 50; t <= 450; t += 50) {
+        clock.now = t;
+        clock.runNextRaf();
+        await flushAsyncWork();
+      }
+      expect(latestState?.progress.buffering).toBe(false);
+
+      // Crossing 500 ms of continuous starvation must engage buffering!
+      clock.now = 600;
+      clock.runNextRaf();
+      await flushAsyncWork();
+      expect(latestState?.progress.buffering).toBe(true);
+      const heldTime = player.getCurrentTime()!;
+
+      clock.now = 1200;
+      clock.runNextRaf();
+      await flushAsyncWork();
+      expect(player.getCurrentTime()).toEqual(heldTime);
+
+      // Data arrives -> exits buffering automatically.
+      starved = false;
+      clock.now = 1250;
+      clock.runNextRaf();
+      await flushAsyncWork();
+      expect(latestState?.progress.buffering).toBe(false);
+    } finally {
+      player.close();
+      clock.restore();
+    }
+  });
+
+  it('plays low-FPS sparse recordings smoothly without false buffering across gaps and empty tails', async () => {
+    const clock = installFakePlaybackClock();
+    const source = makeSource([makeImageMessageAtMs(0)]);
+    vi.mocked(source.initialize).mockResolvedValueOnce({
+      ...makeInitialization(),
+      end: { sec: 6, nsec: 0 },
+      topicStats: { [TOPIC]: { messageCount: 2, frequency: 0.5, durationSec: 2 } },
+    });
+
+    let delivered2s = false;
+    const cursor = {
+      nextBatch: vi.fn(async () => []),
+      nextBatchWithStatus: vi.fn(async (_dur: number, opts?: { endTime?: { sec: number; nsec: number } }) => {
+        const endSec = opts?.endTime ? opts.endTime.sec + opts.endTime.nsec / 1e9 : 0;
+        if (!delivered2s && endSec < 2) {
+          return {
+            messages: [],
+            status: 'ahead' as const,
+            readThroughTime: opts?.endTime,
+            queuedDurationMs: 0,
+            queuedMessages: 1,
+          };
+        }
+        if (!delivered2s) {
+          delivered2s = true;
+          const m = makeImageMessageAt(2);
+          return {
+            messages: [m],
+            status: 'data' as const,
+            readThroughTime: m.receiveTime,
+            queuedDurationMs: 0,
+            queuedMessages: 0,
+          };
+        }
+        return {
+          messages: [],
+          status: 'exhausted' as const,
+          queuedDurationMs: 0,
+          queuedMessages: 0,
+        };
+      }),
+      end: vi.fn(async () => undefined),
+    };
+    vi.mocked(source.getMessageCursor).mockResolvedValue(cursor as never);
+
+    const player = new IterablePlayer(source);
+    let sawBuffering = false;
+    try {
+      player.setListener((s) => {
+        if (s.progress.buffering) sawBuffering = true;
+      });
+      await player.initialize({});
+      player.setLooping(false);
+      player.registerSubscriptions('panel', [{ topic: TOPIC, subscriberId: 'panel' }]);
+      await flushAsyncWork();
+      player.play();
+
+      for (let t = 250; t <= 6250; t += 250) {
+        clock.now = t;
+        clock.runNextRaf();
+        await flushAsyncWork();
+      }
+
+      expect(sawBuffering).toBe(false);
+      expect(delivered2s).toBe(true);
+      expect(player.getCurrentTime()).toEqual({ sec: 6, nsec: 0 });
+    } finally {
+      player.close();
+      clock.restore();
+    }
+  });
+
+  it('rebuilds playback cursor monotonically forward on slow 4x fast-forward for non-ordered video', async () => {
+    const clock = installFakePlaybackClock();
+    const source = makeSource([makeImageMessageAtMs(0)]);
+    const makeSlowCursor = () => ({
+      nextBatch: vi.fn(async () => []),
+      nextBatchWithStatus: vi.fn(async () => {
+        const m = makeImageMessageAtMs(100);
+        return {
+          messages: [m],
+          status: 'data' as const,
+          readThroughTime: m.receiveTime,
+          queuedDurationMs: 0,
+          queuedMessages: 0,
+        };
+      }),
+      end: vi.fn(async () => undefined),
+    });
+    vi.mocked(source.getMessageCursor)
+      .mockResolvedValueOnce(makeSlowCursor() as never)
+      .mockResolvedValueOnce(makeSlowCursor() as never);
+
+    const player = new IterablePlayer(source);
+    try {
+      await player.initialize({});
+      player.registerHighFrequencyConsumer('Image!1:image-main', {
+        topic: TOPIC,
+        panelId: 'Image!1',
+        lane: 'video',
+        mode: 'latest',
+        onLatestMessage: vi.fn(),
+      });
+      await flushAsyncWork();
+
+      player.setSpeed(4);
+      player.play();
+
+      // Advance 600 ms wall time at 4x -> 2400 ms media time vs 100 ms cursor frontier (> 1500 ms lag).
+      clock.now = 100;
+      clock.runNextRaf();
+      await flushAsyncWork();
+      clock.now = 600;
+      clock.runNextRaf();
+      await flushAsyncWork();
+
+      // Must have rebuilt the cursor forward to catch up!
+      expect(source.getMessageCursor).toHaveBeenCalledTimes(2);
+      const secondStart = vi.mocked(source.getMessageCursor).mock.calls[1]?.[0]?.startTime;
+      expect(secondStart.sec + secondStart.nsec / 1e9).toBeGreaterThanOrEqual(2);
+    } finally {
+      player.close();
+      clock.restore();
+    }
+  });
+
+  it('does not drop fast-forward catchup under 60 Hz RAF throttling and cleanly loops/pauses at recordingEnd', async () => {
+    const clock = installFakePlaybackClock();
+    const source = makeSource([makeImageMessageAtMs(0)]);
+    vi.mocked(source.initialize).mockResolvedValueOnce({
+      ...makeInitialization(),
+      end: { sec: 5, nsec: 0 },
+    });
+    const makeSlowCursor = () => ({
+      nextBatch: vi.fn(async () => []),
+      nextBatchWithStatus: vi.fn(async () => {
+        const m = makeImageMessageAtMs(100);
+        return {
+          messages: [m],
+          status: 'data' as const,
+          readThroughTime: m.receiveTime,
+          queuedDurationMs: 0,
+          queuedMessages: 0,
+        };
+      }),
+      end: vi.fn(async () => undefined),
+    });
+    vi.mocked(source.getMessageCursor).mockImplementation(async () => makeSlowCursor() as never);
+
+    const player = new IterablePlayer(source);
+    let latestState: PlayerState | undefined;
+    try {
+      player.setListener((s) => (latestState = s));
+      await player.initialize({});
+      player.setSamplingFps(30); // tickDurationMs ~ 31.3 ms; 16.67 ms RAFs alternate throttled / active
+      player.setLooping(false);
+      player.registerHighFrequencyConsumer('Image!1:image-main', {
+        topic: TOPIC,
+        panelId: 'Image!1',
+        lane: 'video',
+        mode: 'latest',
+        onLatestMessage: vi.fn(),
+      });
+      await flushAsyncWork();
+
+      player.setSpeed(4);
+      player.play();
+
+      // Drive 60 Hz RAF ticks (16.67 ms steps) across 1.5s wall time (6s media at 4x > 5s end).
+      for (let step = 1; step <= 95; step++) {
+        clock.now = Math.round(step * 16.67);
+        clock.runNextRaf();
+        await flushAsyncWork();
+      }
+
+      // Catch-up MUST have fired despite alternating throttled 16.67 ms RAF ticks,
+      // AND playback MUST pause cleanly at recordingEnd = 5s instead of wedging!
+      expect(vi.mocked(source.getMessageCursor).mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(player.getCurrentTime()).toEqual({ sec: 5, nsec: 0 });
+      expect(latestState?.activeData?.isPlaying).toBe(false);
+    } finally {
+      player.close();
+      clock.restore();
+    }
+  });
+
+  it('allows background range scans to progress during normal 30 Hz video playback and stops polling exhausted cursors', async () => {
+    const clock = installFakePlaybackClock();
+    const source = makeSource([makeImageMessageAtMs(0)]);
+    const playbackCursor = {
+      nextBatch: vi.fn(async () => []),
+      nextBatchWithStatus: vi
+        .fn()
+        .mockResolvedValueOnce({
+          messages: [makeImageMessageAtMs(100)],
+          status: 'data' as const,
+          readThroughTime: { sec: 0, nsec: 400_000_000 },
+          queuedDurationMs: 1000,
+          queuedMessages: 30,
+          truncated: false,
+        })
+        .mockResolvedValue({
+          messages: [],
+          status: 'exhausted' as const,
+          queuedDurationMs: 0,
+          queuedMessages: 0,
+        }),
+      end: vi.fn(async () => undefined),
+    };
+    const scanCursor = {
+      nextBatch: vi.fn().mockResolvedValueOnce([makeImageMessageAtMs(500)]).mockResolvedValueOnce([]),
+      end: vi.fn(async () => undefined),
+    };
+    vi.mocked(source.getMessageCursor).mockImplementation(async (args) =>
+      (args.endTime == undefined ? playbackCursor : scanCursor) as never,
+    );
+
+    const player = new IterablePlayer(source);
+    try {
+      await player.initialize({});
+      player.registerHighFrequencyConsumer('Image!1:image-main', {
+        topic: TOPIC,
+        panelId: 'Image!1',
+        lane: 'video',
+        mode: 'latest',
+        onLatestMessage: vi.fn(),
+      });
+      await flushAsyncWork();
+      player.play();
+
+      // Tick 1: returns 1 message with truncated: false, queuedMessages: 30 -> MUST NOT fire duplicate immediate RPC!
+      clock.now = 100;
+      clock.runNextRaf();
+      await flushAsyncWork();
+      expect(playbackCursor.nextBatchWithStatus).toHaveBeenCalledTimes(1);
+
+      // Background Plot range scan must complete during active video playback (not permanently starved!).
+      const scanned = await player.getMessagesInTimeRange({
+        start: { sec: 0, nsec: 0 },
+        end: { sec: 2, nsec: 0 },
+        topics: ['/joint_states'],
+      });
+      expect(scanned).toHaveLength(1);
+
+      // Tick 2 hits exhausted; subsequent ticks over the empty tail MUST NOT keep polling nextBatchWithStatus!
+      clock.now = 500;
+      clock.runNextRaf();
+      await flushAsyncWork();
+      const callsAfterExhausted = playbackCursor.nextBatchWithStatus.mock.calls.length;
+      for (let t = 600; t <= 1200; t += 100) {
+        clock.now = t;
+        clock.runNextRaf();
+        await flushAsyncWork();
+      }
+      expect(playbackCursor.nextBatchWithStatus.mock.calls.length).toBe(callsAfterExhausted);
+    } finally {
+      player.close();
+      clock.restore();
+    }
+  });
+
+  it('paces and buffers multi-file combined cursors even when a fast sibling fills lookahead or hits buffer cap', async () => {
+    const clock = installFakePlaybackClock();
+    const FAST_TOPIC = '/fast/sensor';
+    const SLOW_TOPIC = '/slow/camera';
+    const source = makeSource([
+      { ...makeImageMessageAtMs(0), topic: FAST_TOPIC },
+      { ...makeImageMessageAtMs(0), topic: SLOW_TOPIC },
+    ]);
+    vi.mocked(source.initialize).mockResolvedValueOnce({
+      ...makeInitialization(),
+      topics: [
+        { name: FAST_TOPIC, type: 'std_msgs/Float32' },
+        { name: SLOW_TOPIC, type: 'sensor_msgs/CompressedImage' },
+      ],
+      end: { sec: 20, nsec: 0 },
+    });
+
+    let slowStarved = true;
+    let fastCalls = 0;
+    const combinedCursor = {
+      nextBatch: vi.fn(async () => []),
+      nextBatchWithStatus: vi.fn(async (_dur: number, opts?: { endTime?: { sec: number; nsec: number } }) => {
+        fastCalls += 1;
+        if (slowStarved) {
+          // Fast sibling floods lookahead messages (including hitting > 1024 total buffered)
+          // while slow sibling is starved -> must still buffer and keep polling until slow recovers!
+          const endMs = opts?.endTime ? opts.endTime.sec * 1000 + Math.round(opts.endTime.nsec / 1e6) : 300;
+          const burst =
+            fastCalls === 1
+              ? Array.from({ length: 1050 }, (_, i) => ({
+                  ...makeImageMessageAtMs(Math.min(endMs, 200 + (i % 100))),
+                  topic: FAST_TOPIC,
+                }))
+              : [];
+          return {
+            messages: burst,
+            status: burst.length > 0 ? ('data' as const) : ('starved' as const),
+            readThroughTime: undefined,
+            queuedDurationMs: 0,
+            queuedMessages: 0,
+            truncated: false,
+            hasStarvedChild: true,
+          };
+        }
+        const m = { ...makeImageMessageAtMs(400), topic: SLOW_TOPIC };
+        return {
+          messages: [m],
+          status: 'data' as const,
+          readThroughTime: m.receiveTime,
+          queuedDurationMs: 0,
+          queuedMessages: 0,
+          truncated: false,
+          hasStarvedChild: false,
+        };
+      }),
+      end: vi.fn(async () => undefined),
+    };
+    vi.mocked(source.getMessageCursor).mockResolvedValue(combinedCursor as never);
+
+    const player = new IterablePlayer(source);
+    let latestState: PlayerState | undefined;
+    try {
+      player.setListener((s) => (latestState = s));
+      await player.initialize({});
+      player.registerSubscriptions('panel', [
+        { topic: FAST_TOPIC, subscriberId: 'panel' },
+        { topic: SLOW_TOPIC, subscriberId: 'panel' },
+      ]);
+      await flushAsyncWork();
+      player.play();
+
+      // Tick 1 at 100 ms: fast sibling fills 1050 future messages (> PLAYBACK_PREFETCH_MAX_MESSAGES),
+      // while slow sibling is starved.
+      clock.now = 100;
+      clock.runNextRaf();
+      await flushAsyncWork();
+
+      // Intermediate tick at 400 ms (before 500 ms buffering delay): playhead must pace smoothly
+      // to frontier + 250 ms despite 1050 fast-sibling lookahead messages buffered!
+      clock.now = 400;
+      clock.runNextRaf();
+      await flushAsyncWork();
+      expect(latestState?.progress.buffering).toBe(false);
+      expect(player.getCurrentTime()!.sec * 1000 + Math.round(player.getCurrentTime()!.nsec / 1e6)).toBeLessThanOrEqual(300);
+
+      // Advance past 500 ms starvation: buffering MUST engage despite 1050 fast-sibling messages buffered!
+      clock.now = 650;
+      clock.runNextRaf();
+      await flushAsyncWork();
+      expect(latestState?.progress.buffering).toBe(true);
+
+      // Slow sibling recovers -> player must STILL be polling despite bufferFull (no 1024-cap deadlock)!
+      const pollsBeforeRecovery = combinedCursor.nextBatchWithStatus.mock.calls.length;
+      slowStarved = false;
+      clock.now = 750;
+      clock.runNextRaf();
+      await flushAsyncWork();
+      expect(combinedCursor.nextBatchWithStatus.mock.calls.length).toBeGreaterThan(pollsBeforeRecovery);
+      expect(latestState?.progress.buffering).toBe(false);
+    } finally {
+      player.close();
+      clock.restore();
+    }
+  });
+});

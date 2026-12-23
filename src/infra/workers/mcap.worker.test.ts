@@ -71,4 +71,93 @@ describe('mcap worker read-ahead', () => {
     expect(prefetch).toHaveBeenCalledTimes(2);
     expect(prefetch.mock.calls[1][0]).toEqual([{ start: 4 * MIB, end: 7 * MIB }]);
   });
+
+  it('keeps sliding prefetch alive during continuous playback and prevents backfill from hijacking the anchor', async () => {
+    const { worker, prefetch, source } = remoteWorker();
+    let now = 0;
+    const oldPerfNow = performance.now;
+    Object.defineProperty(performance, 'now', { configurable: true, value: () => now });
+    source.messageIterator.mockImplementation(async function* () {
+      for (let sec = 0; sec <= 4; sec++) {
+        yield {
+          topic: '/camera',
+          schemaName: 'sensor_msgs/CompressedImage',
+          receiveTime: { sec, nsec: 0 },
+          publishTime: { sec, nsec: 0 },
+          message: { data: new Uint8Array([sec]) },
+        };
+      }
+    });
+
+    try {
+      const cursor = await worker.getMessageCursor({ startTime: { sec: 0, nsec: 0 }, topics: ['/camera'] });
+      expect(prefetch).toHaveBeenCalledTimes(1);
+      expect(prefetch.mock.calls[0][1]).toEqual({ replace: true });
+
+      // While playback cursor is active, a backfill call must not hijack _prefetchAnchor.
+      await worker.getBackfillMessages({ time: { sec: 9, nsec: 0 }, topics: ['/tf_static'] });
+      expect((worker as unknown as { _prefetchAnchor?: { sec: number } })._prefetchAnchor?.sec).not.toBe(9);
+
+      // Advance wall clock and drain messages so sliding prefetch schedules with replace: false.
+      now = 500;
+      await cursor.nextBatch(5_000);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      now = 1_000;
+      await cursor.nextBatch(5_000);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      const nonReplacingCalls = prefetch.mock.calls.filter(
+        (call) => (call[1] as { replace?: boolean } | undefined)?.replace === false,
+      );
+      expect(nonReplacingCalls.length).toBeGreaterThanOrEqual(1);
+
+      await cursor.end();
+    } finally {
+      Object.defineProperty(performance, 'now', { configurable: true, value: oldPerfNow });
+    }
+  });
+
+  it('ignores late messages from a superseded playback cursor so it cannot poison anchor or sliding prefetch', async () => {
+    const { worker, prefetch, source } = remoteWorker();
+    let releaseOldNext!: () => void;
+    const oldGate = new Promise<void>((resolve) => {
+      releaseOldNext = resolve;
+    });
+    let cursorCalls = 0;
+    source.messageIterator.mockImplementation(async function* () {
+      const idx = ++cursorCalls;
+      if (idx === 1) {
+        await oldGate;
+        yield {
+          topic: '/camera',
+          schemaName: 'sensor_msgs/CompressedImage',
+          receiveTime: { sec: 9, nsec: 0 },
+          publishTime: { sec: 9, nsec: 0 },
+          message: { data: new Uint8Array([9]) },
+        };
+        return;
+      }
+      yield {
+        topic: '/camera',
+        schemaName: 'sensor_msgs/CompressedImage',
+        receiveTime: { sec: 1, nsec: 0 },
+        publishTime: { sec: 1, nsec: 0 },
+        message: { data: new Uint8Array([1]) },
+      };
+    });
+
+    const cursor1 = await worker.getMessageCursor({ startTime: { sec: 8, nsec: 0 }, topics: ['/camera'] });
+    const cursor2 = await worker.getMessageCursor({ startTime: { sec: 0, nsec: 0 }, topics: ['/camera'] });
+    const prefetchCountAfterCursor2 = prefetch.mock.calls.length;
+
+    // Cursor 1 resolves late with t=9s after Cursor 2 already took over at t=0..1s.
+    releaseOldNext();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect((worker as unknown as { _prefetchAnchor?: { sec: number } })._prefetchAnchor?.sec).toBeLessThanOrEqual(1);
+    expect(prefetch.mock.calls.length).toBe(prefetchCountAfterCursor2);
+
+    await cursor1.end();
+    await cursor2.end();
+  });
 });

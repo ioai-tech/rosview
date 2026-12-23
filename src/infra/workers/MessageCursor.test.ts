@@ -4,6 +4,7 @@ import type { MessageEvent } from '@/core/types/ros';
 import { MessageCursor } from './MessageCursor';
 import { createSharedPayloadRingConfig, SharedPayloadRing } from './sharedPayloadRing';
 import { isSharedPayloadRef } from './transport';
+import { pinTransferableBuffer } from './transferables';
 
 function message(sec: number): MessageEvent<{ value: number }> {
   return {
@@ -270,5 +271,179 @@ describe('MessageCursor range scans', () => {
     const pending = cursor.nextBatch(86_400_000, { waitForData: true });
     void cursor.end();
     expect(await pending).toEqual([]);
+  });
+});
+
+describe('MessageCursor nextBatchWithStatus', () => {
+  it('distinguishes starved, data, ahead (sparse gap), and exhausted (empty tail)', async () => {
+    const gate = deferred<IteratorResult<MessageEvent>>();
+    let calls = 0;
+    const iterator: AsyncIterableIterator<MessageEvent> = {
+      async next() {
+        calls += 1;
+        if (calls === 1) return await gate.promise;
+        if (calls === 2) return { done: false, value: message(5) };
+        return { done: true, value: undefined };
+      },
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+    };
+
+    const cursor = new MessageCursor(iterator, {
+      mode: 'comlink',
+      binaryPayloadThresholdBytes: 64 * 1024,
+    });
+
+    // Queue empty while iterator is blocked -> starved (real I/O stall).
+    const starved = await cursor.nextBatchWithStatus(500, { endTime: { sec: 1, nsec: 0 } });
+    expect(starved.status).toBe('starved');
+    expect(starved.messages).toEqual([]);
+
+    // First message arrives at t=0, second at t=5 -> data up to endTime=1s,
+    // and worker frontier reflects the already-pumped t=5s message.
+    gate.resolve({ done: false, value: message(0) });
+    await flushAsyncWork();
+    await flushAsyncWork();
+    const data = await cursor.nextBatchWithStatus(500, { endTime: { sec: 1, nsec: 0 } });
+    expect(data.status).toBe('data');
+    expect(data.messages.map((m) => m.receiveTime.sec)).toEqual([0]);
+    expect(data.readThroughTime).toEqual({ sec: 5, nsec: 0 });
+
+    // Next message is at t=5s, past endTime=2s -> ahead (sparse gap, NOT starved).
+    const ahead = await cursor.nextBatchWithStatus(500, { endTime: { sec: 2, nsec: 0 } });
+    expect(ahead.status).toBe('ahead');
+    expect(ahead.messages).toEqual([]);
+    expect(ahead.readThroughTime).toEqual({ sec: 5, nsec: 0 });
+
+    // Advancing past t=5s delivers the sparse message, then iterator ends -> exhausted.
+    const lateData = await cursor.nextBatchWithStatus(500, { endTime: { sec: 6, nsec: 0 } });
+    expect(lateData.status).toBe('data');
+    expect(lateData.messages.map((m) => m.receiveTime.sec)).toEqual([5]);
+
+    const exhausted = await cursor.nextBatchWithStatus(500, { endTime: { sec: 8, nsec: 0 } });
+    expect(exhausted.status).toBe('exhausted');
+    expect(exhausted.messages).toEqual([]);
+
+    await cursor.end();
+  });
+
+  it('compacts subarray payloads backed by a pinned cache buffer for zero-copy transfer', async () => {
+    const cachedChunk = new Uint8Array(100);
+    cachedChunk.set([1, 2, 3, 4, 5, 6], 10);
+    pinTransferableBuffer(cachedChunk.buffer);
+    // Slice is > 50% of buffer (60/100) so size heuristic alone would not compact it,
+    // but pinned-buffer compaction must copy it so the cache stays intact and transferable.
+    const slice = new Uint8Array(cachedChunk.buffer, 10, 60);
+    let sent = false;
+    const iterator: AsyncIterableIterator<MessageEvent> = {
+      async next() {
+        if (sent) return { done: true, value: undefined };
+        sent = true;
+        return { done: false, value: imageMessage(0, slice) };
+      },
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+    };
+
+    const cursor = new MessageCursor(iterator, {
+      mode: 'transfer',
+      binaryPayloadThresholdBytes: 64 * 1024,
+    });
+    await flushAsyncWork();
+
+    const result = await cursor.nextBatchWithStatus(1000);
+    expect(result.status).toBe('data');
+    const data = (result.messages[0].message as { data: Uint8Array }).data;
+    expect(data.buffer).not.toBe(cachedChunk.buffer);
+    expect(data.byteLength).toBe(60);
+    expect(Array.from(data.subarray(0, 6))).toEqual([1, 2, 3, 4, 5, 6]);
+
+    await cursor.end();
+  });
+
+  it('does not expose undelivered _queue tail in readThroughTime on maxMessages truncation and flags truncated', async () => {
+    let idx = 0;
+    const iterator: AsyncIterableIterator<MessageEvent> = {
+      async next() {
+        if (idx >= 5) return { done: true, value: undefined };
+        return { done: false, value: message(idx++) };
+      },
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+    };
+
+    const cursor = new MessageCursor(iterator, {
+      mode: 'comlink',
+      binaryPayloadThresholdBytes: 64 * 1024,
+    });
+    await flushAsyncWork();
+    await flushAsyncWork();
+
+    // Queue holds t=0..4s; requesting maxMessages=2 with endTime=10s truncates at t=1s.
+    const batch = await cursor.nextBatchWithStatus(10_000, {
+      endTime: { sec: 10, nsec: 0 },
+      maxMessages: 2,
+    });
+    expect(batch.status).toBe('data');
+    expect(batch.messages.map((m) => m.receiveTime.sec)).toEqual([0, 1]);
+    expect(batch.readThroughTime).toEqual({ sec: 1, nsec: 0 });
+    expect(batch.truncated).toBe(true);
+
+    // maxMessages: 1 must return strictly 1 message and still flag truncated: true.
+    const single = await cursor.nextBatchWithStatus(10_000, {
+      endTime: { sec: 10, nsec: 0 },
+      maxMessages: 1,
+    });
+    expect(single.messages.map((m) => m.receiveTime.sec)).toEqual([2]);
+    expect(single.truncated).toBe(true);
+
+    await cursor.end();
+  });
+
+  it('returns immediately when _pendingMessage is held and _queue is empty while pump blocks', async () => {
+    const slowNext = deferred<IteratorResult<MessageEvent>>();
+    let calls = 0;
+    const iterator: AsyncIterableIterator<MessageEvent> = {
+      async next() {
+        calls += 1;
+        if (calls === 1) return { done: false, value: message(5) };
+        return await slowNext.promise;
+      },
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+    };
+
+    const cursor = new MessageCursor(iterator, {
+      mode: 'comlink',
+      binaryPayloadThresholdBytes: 64 * 1024,
+    });
+    await flushAsyncWork();
+
+    // First call stashes t=5s in _pendingMessage and empties _queue; iterator is blocked on slowNext.
+    const ahead1 = await cursor.nextBatchWithStatus(500, { endTime: { sec: 1, nsec: 0 } });
+    expect(ahead1.status).toBe('ahead');
+
+    // Second ahead call must NOT pay the 50 ms EMPTY_QUEUE_WAIT_MS stall!
+    const t0 = performance.now();
+    const ahead2 = await cursor.nextBatchWithStatus(500, { endTime: { sec: 2, nsec: 0 } });
+    expect(ahead2.status).toBe('ahead');
+    expect(performance.now() - t0).toBeLessThan(35);
+
+    // Delivering _pendingMessage itself with waitForData: true must also return immediately!
+    const t1 = performance.now();
+    const delivered = await cursor.nextBatchWithStatus(500, {
+      endTime: { sec: 6, nsec: 0 },
+      waitForData: true,
+    });
+    expect(delivered.status).toBe('data');
+    expect(delivered.messages.map((m) => m.receiveTime.sec)).toEqual([5]);
+    expect(performance.now() - t1).toBeLessThan(35);
+
+    slowNext.resolve({ done: true, value: undefined });
+    await cursor.end();
   });
 });

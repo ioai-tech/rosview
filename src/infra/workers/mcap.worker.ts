@@ -22,6 +22,7 @@ import { McapUnindexedIterableSource } from '@/infra/sources/McapUnindexedIterab
 import { createIndexedDbMcapIndexCache } from '@/infra/sources/mcapIndexCache';
 import { withBuiltinTopicAdapters } from '@/infra/sources/adapters';
 import { createCachedDecompressHandlers } from '@/infra/sources/decompressedChunkCache';
+import { createCachedRawReadable } from '@/infra/sources/rawChunkReadCache';
 import { loadDecompressHandlers } from '@/infra/sources/decompressHandlers';
 import { MessageCursor } from "./MessageCursor";
 import { RemoteRangeFile, isMessagePort } from '@/infra/range/rangeHandle';
@@ -51,7 +52,9 @@ const MAX_PREFETCH_BYTES = 768 * MIB;
 const MAX_PREFETCH_HORIZON_NS = 15_000_000_000n;
 const MAX_CONTIGUOUS_CHUNK_GAP_NS = 750_000_000n;
 const DEFAULT_PREFETCH_AHEAD_MS = 5_000;
-const PLAYBACK_CURSOR_BUFFER_AHEAD_MS = 1_500;
+const PLAYBACK_CURSOR_BUFFER_AHEAD_MS = 2_000;
+const SLIDING_PREFETCH_STEP_NS = 500_000_000n;
+const SLIDING_PREFETCH_MIN_WALL_MS = 250;
 
 export class McapWorkerImpl implements IWorkerSerializedSourceWorker {
   private _source?: IIterableSource;
@@ -61,6 +64,10 @@ export class McapWorkerImpl implements IWorkerSerializedSourceWorker {
   private _totalBytes = 0;
   private _remoteCacheBytes = 0;
   private _prefetchAnchor?: TimeRange["start"];
+  private _activePlaybackCursorCount = 0;
+  private _playbackCursorGeneration = 0;
+  private _lastSlidingPrefetchAnchorNs = 0n;
+  private _lastSlidingPrefetchWallMs = 0;
   private _transportConfig: WorkerTransportConfig = {
     mode: "comlink",
     binaryPayloadThresholdBytes: 64 * 1024,
@@ -129,13 +136,14 @@ export class McapWorkerImpl implements IWorkerSerializedSourceWorker {
         lookupChunkKey: (buffer) => chunkKeyByBuffer.get(buffer.buffer),
       });
 
+      const cachedRawReadable = createCachedRawReadable(rawReadable);
       const mcapReadable = {
-        size: async () => await rawReadable.size(),
+        size: async () => await cachedRawReadable.size(),
         read: async (offset: bigint, length: bigint) => {
           const byteLength = Number(length);
           const bytes = await workerPerf.timeAsync<Uint8Array>(
             "mcapReadable.read",
-            async () => await rawReadable.read(offset, length),
+            async () => await cachedRawReadable.read(offset, length),
             byteLength,
           );
           if (bytes.byteLength > 0) {
@@ -234,14 +242,19 @@ export class McapWorkerImpl implements IWorkerSerializedSourceWorker {
 
   getMessageCursor(args: MessageIteratorArgs): Promise<IMessageCursor<unknown>> {
     if (!this._source) throw new Error("Not initialized");
-    if (args.endTime == undefined) {
+    const isRangeScan = args.endTime != undefined;
+    let generation = this._playbackCursorGeneration;
+    if (!isRangeScan) {
       // The playback cursor (open-ended). Range scans for panels pass an end time and never
       // move the playback read-ahead.
+      generation = ++this._playbackCursorGeneration;
       this._prefetchAnchor = args.startTime;
-      this._scheduleTimePrefixPrefetch();
+      this._lastSlidingPrefetchAnchorNs = toNano(args.startTime);
+      this._lastSlidingPrefetchWallMs = performance.now();
+      this._scheduleTimePrefixPrefetch(args.startTime, DEFAULT_PREFETCH_AHEAD_MS, { replace: true });
     }
-    const iterator = this._source.messageIterator(args);
-    const isRangeScan = args.endTime != undefined;
+    const baseIterator = this._source.messageIterator(args);
+    const iterator = isRangeScan ? baseIterator : this._wrapPlaybackIterator(baseIterator, generation);
     const transportConfig = resolveCursorTransportConfig(this._transportConfig, isRangeScan);
     const cursorOptions = {
       ...transportConfig,
@@ -251,11 +264,45 @@ export class McapWorkerImpl implements IWorkerSerializedSourceWorker {
     return Promise.resolve(Comlink.proxy(new MessageCursor(iterator, cursorOptions)));
   }
 
+  private async *_wrapPlaybackIterator(
+    iterator: AsyncIterableIterator<MessageEvent>,
+    generation: number,
+  ): AsyncIterableIterator<MessageEvent> {
+    this._activePlaybackCursorCount += 1;
+    try {
+      for (;;) {
+        const result = await iterator.next();
+        if (result.done || generation !== this._playbackCursorGeneration) break;
+        const msg = result.value;
+        this._prefetchAnchor = msg.receiveTime;
+        if (this._cachedReadable) {
+          const msgNs = toNano(msg.receiveTime);
+          const nowMs = performance.now();
+          if (
+            msgNs - this._lastSlidingPrefetchAnchorNs >= SLIDING_PREFETCH_STEP_NS &&
+            nowMs - this._lastSlidingPrefetchWallMs >= SLIDING_PREFETCH_MIN_WALL_MS
+          ) {
+            this._lastSlidingPrefetchAnchorNs = msgNs;
+            this._lastSlidingPrefetchWallMs = nowMs;
+            this._scheduleTimePrefixPrefetch(msg.receiveTime, DEFAULT_PREFETCH_AHEAD_MS, { replace: false });
+          }
+        }
+        yield msg;
+      }
+    } finally {
+      this._activePlaybackCursorCount = Math.max(0, this._activePlaybackCursorCount - 1);
+      await iterator.return?.();
+    }
+  }
+
   async getBackfillMessages(args: GetBackfillMessagesArgs, onTopic?: BackfillTopicCallback): Promise<MessageEvent[]> {
     if (!this._source) throw new Error("Not initialized");
     // Backfill serves a frame at `time` (paused, seek, step): it reads what that frame needs, on
-    // demand, and starts no read-ahead.
-    this._prefetchAnchor = args.time;
+    // demand, and starts no read-ahead. Never hijack the read-ahead anchor while a live playback
+    // cursor owns it.
+    if (this._activePlaybackCursorCount === 0) {
+      this._prefetchAnchor = args.time;
+    }
     const source = this._source;
     return await withBackfillCallback(onTopic, (callback) => source.getBackfillMessages(args, callback));
   }
@@ -380,18 +427,28 @@ export class McapWorkerImpl implements IWorkerSerializedSourceWorker {
   private _scheduleTimePrefixPrefetch(
     anchor: TimeRange["start"] | undefined = this._prefetchAnchor,
     minAheadMs = DEFAULT_PREFETCH_AHEAD_MS,
+    options: { replace?: boolean } = { replace: true },
   ): PlaybackBufferStatus {
-    const status = this._playbackBufferStatus(anchor, minAheadMs);
-    if (!this._cachedReadable || !anchor || status.ready) {
-      return status;
+    if (!this._cachedReadable || !anchor || this._chunkCoverage.length === 0) {
+      return { ready: true };
     }
 
     const anchorNs = toNano(anchor);
     const plan = this._buildPlaybackBufferPlan(anchorNs, minAheadMs);
     if (!plan) {
-      return status;
+      return { ready: true };
     }
-    this._cachedReadable.prefetch(plan.byteRanges, { replace: true });
+
+    const downloadedByteRanges = this._cachedReadable.getDownloadedRanges();
+    const ready = plan.byteRanges.every((range) => isByteRangeCovered(range, downloadedByteRanges));
+    const status: PlaybackBufferStatus = {
+      ready,
+      bufferedUntil: fromNano(plan.endNs),
+      bufferedAheadMs: Math.max(0, Number(plan.endNs - anchorNs) / 1_000_000),
+    };
+    if (!ready) {
+      this._cachedReadable.prefetch(plan.byteRanges, { replace: options.replace !== false });
+    }
     return status;
   }
 

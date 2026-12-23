@@ -858,3 +858,212 @@ describe('a network outage (M-2: Raw did not recover from a dropped network)', (
     }
   });
 });
+
+describe('prefetch and demand coexistence', () => {
+  it('preserves near sequential prefetch runs on demand reads while aborting distant prefetch runs on far seeks', async () => {
+    const total = 80 * B;
+    const data = new Uint8Array(total);
+    for (let i = 0; i < total; i++) data[i] = i & 0xff;
+    const abortedRanges: Array<[number, number]> = [];
+    const inflight = new Map<number, () => void>();
+    const fetchImpl: typeof fetch = (_input, init) => {
+      const m = /bytes=(\d+)-(\d+)/.exec(new Headers(init?.headers).get('Range') ?? '')!;
+      const start = Number(m[1]);
+      const end = Number(m[2]);
+      const startBlock = start / B;
+      return new Promise((resolve, reject) => {
+        const onAbort = () => {
+          abortedRanges.push([startBlock, Math.floor(end / B)]);
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        if (init?.signal?.aborted) {
+          onAbort();
+          return;
+        }
+        init?.signal?.addEventListener('abort', onAbort, { once: true });
+        inflight.set(startBlock, () => {
+          init?.signal?.removeEventListener('abort', onAbort);
+          resolve(
+            new Response(data.slice(start, end + 1), {
+              status: 206,
+              headers: {
+                'Content-Length': String(end - start + 1),
+                'Content-Range': `bytes ${start}-${end}/${total}`,
+              },
+            }),
+          );
+        });
+      });
+    };
+
+    const source = new RangeSource({
+      url: 'https://x/a',
+      knownTotalBytes: total,
+      cache: new RangeBlockCache(),
+      fetchImpl,
+    });
+
+    try {
+      // Open the source and mark Range support before priming prefetch.
+      const probe = source.read(0, B);
+      await vi.waitFor(() => expect(inflight.has(0)).toBe(true));
+      inflight.get(0)!();
+      await probe;
+
+      // Prime prefetch on blocks 10..17 (two 4-block runs).
+      source.prefetch([{ start: 10 * B, end: 18 * B }]);
+      await vi.waitFor(() => expect(inflight.has(10)).toBe(true));
+
+      // Near sequential demand read on block 8 (within 16 blocks) must NOT abort active prefetch 10..13!
+      const nearDemand = source.read(8 * B, B);
+      await vi.waitFor(() => expect(inflight.has(8)).toBe(true));
+      expect(abortedRanges).toEqual([]);
+      inflight.get(8)!();
+      await nearDemand;
+
+      // Distant demand read on block 70 (> 16 blocks away, e.g. seek) MUST abort distant prefetch!
+      const farDemand = source.read(70 * B, B);
+      await vi.waitFor(() => expect(inflight.has(70)).toBe(true));
+      expect(abortedRanges.length).toBeGreaterThanOrEqual(1);
+      inflight.get(70)!();
+      await farDemand;
+    } finally {
+      source.dispose();
+    }
+  });
+
+  it('drops stale queued prefetch runs on a far demand jump so they never launch alongside a paused seek', async () => {
+    const total = 100 * B;
+    const data = new Uint8Array(total);
+    const startedBlocks: number[] = [];
+    const inflight = new Map<number, () => void>();
+    const fetchImpl: typeof fetch = (_input, init) => {
+      const m = /bytes=(\d+)-(\d+)/.exec(new Headers(init?.headers).get('Range') ?? '')!;
+      const start = Number(m[1]);
+      const end = Number(m[2]);
+      const startBlock = start / B;
+      startedBlocks.push(startBlock);
+      return new Promise((resolve, reject) => {
+        const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+        if (init?.signal?.aborted) {
+          onAbort();
+          return;
+        }
+        init?.signal?.addEventListener('abort', onAbort, { once: true });
+        inflight.set(startBlock, () => {
+          init?.signal?.removeEventListener('abort', onAbort);
+          resolve(
+            new Response(data.slice(start, end + 1), {
+              status: 206,
+              headers: {
+                'Content-Length': String(end - start + 1),
+                'Content-Range': `bytes ${start}-${end}/${total}`,
+              },
+            }),
+          );
+        });
+      });
+    };
+
+    const source = new RangeSource({
+      url: 'https://x/a',
+      knownTotalBytes: total,
+      cache: new RangeBlockCache(),
+      fetchImpl,
+    });
+
+    try {
+      const probe = source.read(0, B);
+      await vi.waitFor(() => expect(inflight.has(0)).toBe(true));
+      inflight.get(0)!();
+      await probe;
+
+      // Queue 6 prefetch runs (blocks 4..27): 3 active (4, 8, 12) + 3 queued (16, 20, 24).
+      source.prefetch([{ start: 4 * B, end: 28 * B }]);
+      await vi.waitFor(() => expect(inflight.has(12)).toBe(true));
+      expect(startedBlocks).not.toContain(16);
+
+      // Far demand read at block 80 must abort active 4, 8, 12 AND purge queued 16, 20, 24!
+      const seekRead = source.read(80 * B, B);
+      await vi.waitFor(() => expect(inflight.has(80)).toBe(true));
+      inflight.get(80)!();
+      await seekRead;
+
+      expect(startedBlocks).not.toContain(16);
+      expect(startedBlocks).not.toContain(20);
+      expect(startedBlocks).not.toContain(24);
+    } finally {
+      source.dispose();
+    }
+  });
+
+  it('purges disjoint forward prefetch runs on a paused backward seek (uncached gap between demand and prefetch)', async () => {
+    const total = 300 * B;
+    const data = new Uint8Array(total);
+    const abortedBlocks: number[] = [];
+    const startedBlocks: number[] = [];
+    const inflight = new Map<number, () => void>();
+    const fetchImpl: typeof fetch = (_input, init) => {
+      const m = /bytes=(\d+)-(\d+)/.exec(new Headers(init?.headers).get('Range') ?? '')!;
+      const start = Number(m[1]);
+      const end = Number(m[2]);
+      const startBlock = start / B;
+      startedBlocks.push(startBlock);
+      return new Promise((resolve, reject) => {
+        const onAbort = () => {
+          abortedBlocks.push(startBlock);
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        if (init?.signal?.aborted) {
+          onAbort();
+          return;
+        }
+        init?.signal?.addEventListener('abort', onAbort, { once: true });
+        inflight.set(startBlock, () => {
+          init?.signal?.removeEventListener('abort', onAbort);
+          resolve(
+            new Response(data.slice(start, end + 1), {
+              status: 206,
+              headers: {
+                'Content-Length': String(end - start + 1),
+                'Content-Range': `bytes ${start}-${end}/${total}`,
+              },
+            }),
+          );
+        });
+      });
+    };
+
+    const source = new RangeSource({
+      url: 'https://x/a',
+      knownTotalBytes: total,
+      cache: new RangeBlockCache(),
+      fetchImpl,
+    });
+
+    try {
+      const probe = source.read(0, B);
+      await vi.waitFor(() => expect(inflight.has(0)).toBe(true));
+      inflight.get(0)!();
+      await probe;
+
+      // Prefetch around block 200..223 (active 200, 204, 208; queued 212, 216, 220).
+      source.prefetch([{ start: 200 * B, end: 224 * B }]);
+      await vi.waitFor(() => expect(inflight.has(208)).toBe(true));
+
+      // Paused backward seek to block 20 (disjoint uncached gap 21..199): must abort active
+      // 200/204/208 AND drop queued 212/216/220 so they never compete with the backward seek!
+      const backwardSeek = source.read(20 * B, B);
+      await vi.waitFor(() => expect(inflight.has(20)).toBe(true));
+      inflight.get(20)!();
+      await backwardSeek;
+
+      expect(abortedBlocks).toEqual(expect.arrayContaining([200, 204, 208]));
+      expect(startedBlocks).not.toContain(212);
+      expect(startedBlocks).not.toContain(216);
+      expect(startedBlocks).not.toContain(220);
+    } finally {
+      source.dispose();
+    }
+  });
+});
