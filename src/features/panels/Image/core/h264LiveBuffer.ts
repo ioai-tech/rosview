@@ -1,7 +1,7 @@
 import type { MessageEvent as RosMessageEvent } from '@/core/types/ros';
 import { toNano } from '@/shared/utils/time';
 import { H264_MAX_PENDING_FRAMES, H264_MAX_PENDING_SPAN_MS } from './h264Backpressure';
-import { isH264MessageEvent } from './messageFrameAdapter';
+import { isVideoMessageEvent } from './messageFrameAdapter';
 
 export function snapshotH264LiveEvent(event: RosMessageEvent): RosMessageEvent {
   const message = event.message;
@@ -47,7 +47,7 @@ export function pushH264LiveEvent(
   events: RosMessageEvent[],
   event: RosMessageEvent,
 ): RosMessageEvent[] {
-  const next = isH264MessageEvent(event) ? snapshotH264LiveEvent(event) : event;
+  const next = isVideoMessageEvent(event) ? snapshotH264LiveEvent(event) : event;
   events.push(next);
   const capped = capH264LiveEvents(events);
   if (capped !== events) {

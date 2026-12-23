@@ -117,11 +117,20 @@ export function getCompressedFrameFormat(message: CompressedFrameMessage): strin
   return message.format;
 }
 
-export function isH264CompressedFrameMessage(message: unknown): boolean {
+export function getVideoCodecKindFromMessage(message: unknown): VideoCodecKind | null {
   if (!isCompressedFrameMessage(message)) {
-    return false;
+    return null;
   }
-  return getCompressedKind(getCompressedFrameFormat(message)) === 'h264';
+  const kind = getCompressedKind(getCompressedFrameFormat(message));
+  return isVideoCodecKind(kind) ? kind : null;
+}
+
+export function isVideoCompressedFrameMessage(message: unknown): boolean {
+  return getVideoCodecKindFromMessage(message) != null;
+}
+
+export function isH264CompressedFrameMessage(message: unknown): boolean {
+  return getVideoCodecKindFromMessage(message) === 'h264';
 }
 
 export function isRawImageMessage(message: unknown): message is RawImageMessage {
@@ -136,7 +145,7 @@ export function isRawImageMessage(message: unknown): message is RawImageMessage 
   );
 }
 
-/** ROS image_transport / CompressedImage.format tokens we can feed to Blob + createImageBitmap */
+/** ROS image_transport / CompressedImage.format tokens we can feed to Blob + createImageBitmap or WebCodecs */
 export type CompressedImageKind =
   | 'jpeg'
   | 'png'
@@ -145,7 +154,14 @@ export type CompressedImageKind =
   | 'avif'
   | 'bmp'
   | 'h264'
+  | 'h265'
   | null;
+
+export type VideoCodecKind = 'h264' | 'h265';
+
+export function isVideoCodecKind(kind: CompressedImageKind): kind is VideoCodecKind {
+  return kind === 'h264' || kind === 'h265';
+}
 
 export type CompressedDepthCodec = 'png' | 'rvl';
 
@@ -158,7 +174,7 @@ export interface ParsedCompressedImageFormat {
   bitmapKind: CompressedImageKind;
 }
 
-const COMPRESSED_KIND_RE = /\b(jpeg|jpg|png|webp|gif|avif|bmp|h264)\b/i;
+const COMPRESSED_KIND_RE = /\b(jpeg|jpg|png|webp|gif|avif|bmp|h264|h265|hevc)\b/i;
 
 const RAW_ENCODING_TOKENS = new Set([
   '16uc1',
@@ -236,8 +252,17 @@ export function depthEncodingFromFormat(format: string): DepthImageEncoding | nu
  */
 export function getCompressedKind(format: string): CompressedImageKind {
   const lower = format.trim().toLowerCase();
-  if (lower === 'h264' || lower.includes('h264')) {
+  if (lower === 'h264' || lower.includes('h264') || /\bh\.264\b/i.test(lower)) {
     return 'h264';
+  }
+  if (
+    lower === 'h265' ||
+    lower === 'hevc' ||
+    lower.includes('h265') ||
+    lower.includes('hevc') ||
+    /\bh\.265\b/i.test(lower)
+  ) {
+    return 'h265';
   }
   const m = format.match(COMPRESSED_KIND_RE);
   if (!m || !m[1]) {
@@ -252,6 +277,9 @@ export function getCompressedKind(format: string): CompressedImageKind {
   }
   if (token === 'h264') {
     return 'h264';
+  }
+  if (token === 'h265' || token === 'hevc') {
+    return 'h265';
   }
   return null;
 }

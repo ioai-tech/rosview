@@ -2,10 +2,20 @@ import type { Player } from '@/core/types/player';
 import type { MessageEvent as RosMessageEvent, Time } from '@/core/types/ros';
 import { withTimeout } from '@/shared/utils/asyncTimeout';
 import { addMs, toNano } from '@/shared/utils/time';
-import { containsH264IdrNal, parseH264SpsCodec } from './h264';
+import { getCompressedKind, isVideoCodecKind } from './imageTypes';
 import { selectLatestCompleteH264Gop } from './h264Queue';
 import type { ImageRenderWorkerRequest, ImageWorkerFrameEnvelope } from './imageWorkerProtocol';
-import { getH264MessagePayload, isH264MessageEvent, toWorkerFrame } from './messageFrameAdapter';
+import {
+  getVideoMessageCodec,
+  getVideoMessagePayload,
+  isVideoMessageEvent,
+  toWorkerFrame,
+} from './messageFrameAdapter';
+import {
+  containsVideoIdrNal,
+  parseVideoSpsCodec,
+  resolveVideoCodecFromFormat,
+} from './videoCodec';
 
 /** Progressive lookback windows when searching for a keyframe before a seek target. */
 export const H264_SEEK_WINDOWS_MS = [2000, 5000, 10_000, 30_000] as const;
@@ -49,7 +59,7 @@ function sortByReceiveTime(messages: RosMessageEvent[]): RosMessageEvent[] {
 export function maxH264MessageReceiveTime(messages: RosMessageEvent[]): Time | undefined {
   let latest: Time | undefined;
   for (const event of messages) {
-    if (!isH264MessageEvent(event)) {
+    if (!isVideoMessageEvent(event)) {
       continue;
     }
     if (!latest || toNano(event.receiveTime) > toNano(latest)) {
@@ -60,9 +70,10 @@ export function maxH264MessageReceiveTime(messages: RosMessageEvent[]): Time | u
 }
 
 export function findFirstH264IdrReceiveTime(messages: RosMessageEvent[]): Time | undefined {
-  for (const event of sortByReceiveTime(messages.filter(isH264MessageEvent))) {
-    const payload = getH264MessagePayload(event);
-    if (payload && containsH264IdrNal(payload)) {
+  for (const event of sortByReceiveTime(messages.filter(isVideoMessageEvent))) {
+    const codec = getVideoMessageCodec(event);
+    const payload = getVideoMessagePayload(event);
+    if (codec && payload && containsVideoIdrNal(codec, payload)) {
       return event.receiveTime;
     }
   }
@@ -72,9 +83,13 @@ export function findFirstH264IdrReceiveTime(messages: RosMessageEvent[]): Time |
 export function preparedBootstrapContainsIdr(
   frames: readonly ImageWorkerFrameEnvelope[],
 ): boolean {
-  return frames.some(
-    (frame) => frame.kind === 'compressed' && containsH264IdrNal(frame.data),
-  );
+  return frames.some((frame) => {
+    if (frame.kind !== 'compressed') {
+      return false;
+    }
+    const kind = getCompressedKind(frame.format);
+    return isVideoCodecKind(kind) && containsVideoIdrNal(kind, frame.data);
+  });
 }
 
 export function findLatestH264KeyFrameIndex(messages: RosMessageEvent[]): number {
@@ -83,8 +98,9 @@ export function findLatestH264KeyFrameIndex(messages: RosMessageEvent[]): number
     if (!event) {
       continue;
     }
-    const payload = getH264MessagePayload(event);
-    if (payload && containsH264IdrNal(payload)) {
+    const codec = getVideoMessageCodec(event);
+    const payload = getVideoMessagePayload(event);
+    if (codec && payload && containsVideoIdrNal(codec, payload)) {
       return i;
     }
   }
@@ -96,15 +112,16 @@ export function selectH264SeekRepairFrames(
   targetTime: Time,
 ): RosMessageEvent[] {
   const targetNs = toNano(targetTime);
-  const h264Messages = sortByReceiveTime(
-    messages.filter((event) => isH264MessageEvent(event) && toNano(event.receiveTime) <= targetNs),
+  const videoMessages = sortByReceiveTime(
+    messages.filter((event) => isVideoMessageEvent(event) && toNano(event.receiveTime) <= targetNs),
   );
 
-  const candidates = h264Messages.flatMap((event) => {
-    const data = getH264MessagePayload(event);
-    return data ? [{ event, data }] : [];
+  const candidates = videoMessages.flatMap((event) => {
+    const codec = getVideoMessageCodec(event);
+    const data = getVideoMessagePayload(event);
+    return codec && data ? [{ event, data, format: codec }] : [];
   });
-  if (findLatestH264KeyFrameIndex(h264Messages) < 0) {
+  if (findLatestH264KeyFrameIndex(videoMessages) < 0) {
     return [];
   }
 
@@ -136,10 +153,12 @@ export function selectH264BootstrapFrames(
   return selectH264SeekRepairFrames(messages, effectiveEnd);
 }
 
-export function limitH264SeekRepairFrames<T extends { data: Uint8Array }>(
+export function limitH264SeekRepairFrames<T extends { data: Uint8Array; format?: string }>(
   frames: readonly T[],
 ): T[] {
-  const idrIndex = frames.findIndex(({ data }) => containsH264IdrNal(data));
+  const idrIndex = frames.findIndex(({ data, format }) =>
+    containsVideoIdrNal(resolveVideoCodecFromFormat(format), data),
+  );
   if (idrIndex < 0 || idrIndex >= H264_SEEK_MAX_FRAMES) {
     return [];
   }
@@ -181,23 +200,25 @@ export function trySelectLiveH264BootstrapFrames(
   options: { requireSps?: boolean } = {},
 ): RosMessageEvent[] {
   const targetNs = toNano(targetTime);
-  const h264Events = dedupeH264MessageEventsByReceiveTime(
-    sortByReceiveTime(liveEvents.filter(isH264MessageEvent)),
+  const videoEvents = dedupeH264MessageEventsByReceiveTime(
+    sortByReceiveTime(liveEvents.filter(isVideoMessageEvent)),
   );
-  const hasEligibleIdr = h264Events.some((event) => {
+  const hasEligibleIdr = videoEvents.some((event) => {
     if (toNano(event.receiveTime) < targetNs) {
       return false;
     }
-    const payload = getH264MessagePayload(event);
-    return payload != null && containsH264IdrNal(payload);
+    const codec = getVideoMessageCodec(event);
+    const payload = getVideoMessagePayload(event);
+    return codec != null && payload != null && containsVideoIdrNal(codec, payload);
   });
   if (!hasEligibleIdr) {
     return [];
   }
 
-  const candidates = h264Events.flatMap((event) => {
-    const data = getH264MessagePayload(event);
-    return data ? [{ event, data }] : [];
+  const candidates = videoEvents.flatMap((event) => {
+    const codec = getVideoMessageCodec(event);
+    const data = getVideoMessagePayload(event);
+    return codec && data ? [{ event, data, format: codec }] : [];
   });
   const selected = limitH264SeekRepairFrames(selectLatestCompleteH264Gop(candidates).frames).map(
     ({ event }) => event,
@@ -207,8 +228,9 @@ export function trySelectLiveH264BootstrapFrames(
   }
   if (options.requireSps) {
     const hasSps = selected.some((event) => {
-      const payload = getH264MessagePayload(event);
-      return payload != null && parseH264SpsCodec(payload) != null;
+      const codec = getVideoMessageCodec(event);
+      const payload = getVideoMessagePayload(event);
+      return codec != null && payload != null && parseVideoSpsCodec(codec, payload) != null;
     });
     if (!hasSps) {
       return [];
@@ -376,8 +398,9 @@ export async function executeH264Bootstrap(args: ExecuteH264BootstrapArgs): Prom
   // prefix or bridging across frames dropped by the live buffer cap.
   const latestLiveIdrIndex = findLatestH264KeyFrameIndex(liveEvents);
   const mergedCandidates = mergedRaw.flatMap((event) => {
-    const data = getH264MessagePayload(event);
-    return data ? [{ event, data }] : [];
+    const codec = getVideoMessageCodec(event);
+    const data = getVideoMessagePayload(event);
+    return codec && data ? [{ event, data, format: codec }] : [];
   });
   const mergedEvents =
     latestLiveIdrIndex >= 0

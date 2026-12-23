@@ -3,14 +3,25 @@
 import type { Time } from '@/core/types/ros';
 import { decodeCompressedDepth } from './compressedDepthDecoder';
 import { decodeRawImage } from './rawDecoders';
+import { monotonicH264TimestampUs } from './h264';
 import {
-  containsH264IdrNal,
-  getH264ChunkType,
-  getH264CodecCandidates,
-  monotonicH264TimestampUs,
-  parseH264SpsCodec,
-  scanH264NalTypes,
-} from './h264';
+  annexBToHvcc,
+  buildHevcDecoderConfigurationRecord,
+  getH265CodecCandidates,
+  prependMissingH265ParameterSets,
+  serializeH265ParameterSetSlots,
+  updateH265ParameterSetSlots,
+  type H265ParameterSetSlots,
+} from './h265';
+import {
+  containsVideoIdrNal,
+  getVideoChunkType,
+  getVideoCodecCandidates,
+  hasVideoVclNal,
+  isVideoConfigOnly,
+  parseVideoSpsCodec,
+  resolveVideoCodecFromFormat,
+} from './videoCodec';
 import {
   H264_DECODE_QUEUE_HIGH_WATER,
   H264_DEGRADED_TRIM_FRAMES,
@@ -29,7 +40,6 @@ import {
 } from './h264Backpressure';
 import {
   applyH264HardLimit,
-  isH264ConfigOnly,
   selectLatestCompleteH264Gop,
   updateH264ConfigPackets,
 } from './h264Queue';
@@ -37,8 +47,10 @@ import { withTimeout } from './asyncTimeout';
 import {
   getCompressedKind,
   isCompressedDepthFormat,
+  isVideoCodecKind,
   normalizeCompressedMime,
   type ImageSurfaceStatus,
+  type VideoCodecKind,
 } from './imageTypes';
 import { discardStaleAsyncResult } from './asyncEpoch';
 import type {
@@ -100,15 +112,43 @@ const H264_IDR_WAIT_TIMEOUT_MS = 500;
 /** How long a stalled H.264 panel stays silent before reporting the stall. */
 const H264_STALL_REPORT_MS = 4000;
 
-// ---------- H.264 decoder ----------
+// ---------- H.264 / H.265 WebCodecs decoder ----------
+
+class VideoCodecUnsupportedError extends Error {
+  public constructor(message: string) {
+    super(message);
+    this.name = 'VideoCodecUnsupportedError';
+  }
+}
+
+interface CachedDecoderConfig {
+  config: VideoDecoderConfig;
+  useHvcc: boolean;
+}
+
+const EMPTY_HEVC_PARAM_SLOTS: H265ParameterSetSlots = { vps: null, sps: null, pps: null };
+
+function bytesEqual(a: Uint8Array | null, b: Uint8Array | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
 
 class WorkerH264Decoder {
   #decoder: VideoDecoder | null = null;
   #lastTimestampUs = -1;
   #configuredCodec: string | null = null;
+  #configuredKind: VideoCodecKind | null = null;
   #streamCodec: string | null = null;
   #activeConfig: VideoDecoderConfig | null = null;
-  #configCache = new Map<string, VideoDecoderConfig>();
+  #useHvccMode = false;
+  #configuredHvccBytes: Uint8Array<ArrayBuffer> | null = null;
+  #preferHvcc = false;
+  #hevcParamSlots: H265ParameterSetSlots = EMPTY_HEVC_PARAM_SLOTS;
+  #configCache = new Map<string, CachedDecoderConfig>();
   #preferSoftware = false;
   #consecutiveHardwareErrors = 0;
   #hasProducedOutput = false;
@@ -144,12 +184,19 @@ class WorkerH264Decoder {
   }
 
   public dispose(): void {
-    this.reset();
+    this.clearStreamState();
     this.#configCache.clear();
     this.#preferSoftware = false;
+    this.#lastTimestampUs = -1;
+  }
+
+  /** Clear topic-specific state when switching topics or streams. */
+  public clearStreamState(): void {
+    this.reset();
+    this.#preferHvcc = false;
+    this.#hevcParamSlots = EMPTY_HEVC_PARAM_SLOTS;
     this.#consecutiveHardwareErrors = 0;
     this.#hasProducedOutput = false;
-    this.#lastTimestampUs = -1;
   }
 
   public reset(): void {
@@ -159,8 +206,11 @@ class WorkerH264Decoder {
     }
     this.#decoder = null;
     this.#configuredCodec = null;
+    this.#configuredKind = null;
     this.#streamCodec = null;
     this.#activeConfig = null;
+    this.#useHvccMode = false;
+    this.#configuredHvccBytes = null;
     this.#submitted.clear();
   }
 
@@ -189,19 +239,42 @@ class WorkerH264Decoder {
    * consumer GPUs can exhaust concurrent hardware decode sessions or output
    * pools; after repeated hardware failures, switch this panel to software
    * decoding rather than looping forever on a broken hardware session.
+   * For H.265, if Annex-B failed before producing any output and parameter sets
+   * are available, switch to out-of-band hvcC + length-prefixed framing.
+   *
+   * Returns `true` when this error triggered a one-way decoder strategy
+   * transition (Annex-B -> hvcC, or hardware -> software) so the runtime can
+   * immediately replay the buffered startup GOP without flashing an error.
    */
-  public noteError(): void {
+  public noteError(): boolean {
+    if (
+      this.#configuredKind === 'h265' &&
+      !this.#hasProducedOutput &&
+      !this.#useHvccMode &&
+      !this.#preferHvcc &&
+      this.#getCachedHvcc() != null
+    ) {
+      this.#preferHvcc = true;
+      this.#configCache.clear();
+      return true;
+    }
     if (this.#preferSoftware) {
-      return;
+      return false;
     }
     if (this.#activeConfig?.hardwareAcceleration !== 'prefer-hardware') {
-      return;
+      return false;
     }
     this.#consecutiveHardwareErrors += 1;
     if (this.#consecutiveHardwareErrors >= 2 || !this.#hasProducedOutput) {
       this.#preferSoftware = true;
       this.#configCache.clear();
+      return true;
     }
+    return false;
+  }
+
+  public get hasProducedOutput(): boolean {
+    return this.#hasProducedOutput;
   }
 
   public get codec(): string | undefined {
@@ -220,19 +293,47 @@ class WorkerH264Decoder {
     frame: ImageWorkerFrameEnvelope,
     data: Uint8Array<ArrayBuffer>,
     sortTimeKey: bigint,
+    codecKind: VideoCodecKind = 'h264',
   ): Promise<void> {
     if (typeof VideoDecoder === 'undefined') {
-      throw new Error('WebCodecs VideoDecoder is not supported');
+      throw new VideoCodecUnsupportedError('WebCodecs VideoDecoder is not supported');
     }
 
-    const generation = this.#generation;
-    await this.#ensureDecoder(data);
-    if (generation !== this.#generation) {
+    if (codecKind === 'h265') {
+      this.#hevcParamSlots = updateH265ParameterSetSlots(this.#hevcParamSlots, data);
+    }
+
+    const hasVcl = hasVideoVclNal(codecKind, data);
+    if (codecKind === 'h265' && !hasVcl) {
+      // Cache split HEVC VPS/SPS/PPS packets until the next coded picture
+      // arrives so hardware decoders receive parameter sets atomically with
+      // the IRAP access unit (or packed into hvcC).
       return;
     }
-    const decoder = this.#decoder!;
+
+    let effectiveAnnexB = data;
+    if (codecKind === 'h265' && containsVideoIdrNal('h265', data)) {
+      effectiveAnnexB = prependMissingH265ParameterSets(data, this.#hevcParamSlots);
+    }
+
+    const ready = await this.#ensureDecoder(codecKind, effectiveAnnexB);
+    if (!ready || !this.#decoder || this.#decoder.state !== 'configured') {
+      return;
+    }
+    const generation = this.#generation;
+    const decoder = this.#decoder;
+    let chunkData: Uint8Array<ArrayBuffer> = effectiveAnnexB;
+    let chunkType: 'key' | 'delta' = getVideoChunkType(codecKind, effectiveAnnexB);
+
+    if (codecKind === 'h265' && this.#useHvccMode) {
+      chunkData = annexBToHvcc(effectiveAnnexB);
+      if (chunkData.byteLength === 0) {
+        return;
+      }
+      chunkType = containsVideoIdrNal('h265', effectiveAnnexB) ? 'key' : 'delta';
+    }
+
     const timestamp = this.#monotonicTimestampUs(sortTimeKey);
-    const hasVcl = scanH264NalTypes(data).some((nalType) => nalType === 1 || nalType === 5);
     if (hasVcl) {
       this.#submitted.set(timestamp, {
         frame,
@@ -244,9 +345,9 @@ class WorkerH264Decoder {
     try {
       decoder.decode(
         new EncodedVideoChunk({
-          type: getH264ChunkType(data),
+          type: chunkType,
           timestamp,
-          data,
+          data: chunkData,
         }),
       );
     } catch (error) {
@@ -256,43 +357,43 @@ class WorkerH264Decoder {
     this.#sweepSubmitted();
   }
 
+  #getCachedHvcc(data?: Uint8Array): Uint8Array<ArrayBuffer> | null {
+    if (data) {
+      const fromFrame = buildHevcDecoderConfigurationRecord(data);
+      if (fromFrame) {
+        return fromFrame;
+      }
+    }
+    const serialized = serializeH265ParameterSetSlots(this.#hevcParamSlots);
+    return serialized ? buildHevcDecoderConfigurationRecord(serialized) : null;
+  }
+
   #sweepSubmitted(now = performance.now()): void {
     for (const [timestamp, submitted] of this.#submitted) {
       if (now - submitted.startedAt <= OUTPUT_TIMEOUT_MS) {
         continue;
       }
       this.#submitted.delete(timestamp);
-      this.#callbacks.error(new Error('H.264 decode timed out'));
+      this.#callbacks.error(
+        new Error(`${this.#configuredKind === 'h265' ? 'H.265' : 'H.264'} decode timed out`),
+      );
       return;
     }
   }
 
-  async #ensureDecoder(data: Uint8Array<ArrayBuffer>): Promise<void> {
-    const parsedCodec = parseH264SpsCodec(data);
-    if (
-      parsedCodec &&
-      parsedCodec !== this.#streamCodec &&
-      this.#decoder &&
-      this.#decoder.state !== 'closed'
-    ) {
-      this.reset();
-    }
-    if (this.#decoder && this.#decoder.state !== 'closed') {
-      return;
-    }
-
-    const cacheKey = `${parsedCodec ?? 'fallback'}:${this.#preferSoftware ? 'sw' : 'hw'}`;
-    let supportedConfig: VideoDecoderConfig | null = this.#configCache.get(cacheKey) ?? null;
-    if (!supportedConfig) {
-      const accelOrder: HardwareAcceleration[] = this.#preferSoftware
-        ? ['prefer-software', 'no-preference']
-        : ['prefer-hardware', 'no-preference'];
-      for (const codec of getH264CodecCandidates(data)) {
-        for (const hardwareAcceleration of accelOrder) {
+  async #probeCandidates(
+    codecs: string[],
+    accelOrder: HardwareAcceleration[],
+    description?: Uint8Array<ArrayBuffer>,
+  ): Promise<VideoDecoderConfig | null> {
+    for (const codec of codecs) {
+      for (const hardwareAcceleration of accelOrder) {
+        for (const optimizeForLatency of [true, undefined] as const) {
           const candidate: VideoDecoderConfig = {
             codec,
             hardwareAcceleration,
-            optimizeForLatency: true,
+            ...(optimizeForLatency === true ? { optimizeForLatency: true } : {}),
+            ...(description ? { description } : {}),
           };
           try {
             const support = await withTimeout(
@@ -301,24 +402,107 @@ class WorkerH264Decoder {
               'VideoDecoder.isConfigSupported timed out',
             );
             if (support.supported) {
-              supportedConfig = support.config ?? candidate;
-              break;
+              const cfg = support.config ?? candidate;
+              return description && !cfg.description ? { ...cfg, description } : cfg;
             }
           } catch {
-            // Some implementations throw for an unsupported acceleration mode.
+            // Some implementations throw for an unsupported acceleration mode or option.
           }
         }
-        if (supportedConfig) {
-          break;
-        }
-      }
-      if (supportedConfig) {
-        this.#configCache.set(cacheKey, supportedConfig);
       }
     }
-    if (!supportedConfig) {
-      const parsed = parseH264SpsCodec(data);
-      throw new Error(`H.264 codec ${parsed ?? 'fallback candidates'} is not supported`);
+    return null;
+  }
+
+  async #ensureDecoder(
+    codecKind: VideoCodecKind,
+    data: Uint8Array<ArrayBuffer>,
+  ): Promise<boolean> {
+    const parsedCodec = parseVideoSpsCodec(codecKind, data);
+    const frameHvcc = codecKind === 'h265' ? buildHevcDecoderConfigurationRecord(data) : null;
+    const hvccChanged =
+      codecKind === 'h265' &&
+      this.#useHvccMode &&
+      frameHvcc != null &&
+      !bytesEqual(frameHvcc, this.#configuredHvccBytes);
+
+    if (
+      this.#decoder &&
+      this.#decoder.state !== 'closed' &&
+      ((this.#configuredKind != null && this.#configuredKind !== codecKind) ||
+        (parsedCodec && parsedCodec !== this.#streamCodec) ||
+        hvccChanged)
+    ) {
+      this.reset();
+    }
+    if (this.#decoder && this.#decoder.state !== 'closed') {
+      return true;
+    }
+
+    const probeGeneration = this.#generation;
+    const cacheKey = `${codecKind}:${this.#preferHvcc ? 'hvcc' : 'annexb'}:${parsedCodec ?? 'fallback'}:${this.#preferSoftware ? 'sw' : 'hw'}`;
+    let resolved: CachedDecoderConfig | null = this.#configCache.get(cacheKey) ?? null;
+    let resolvedHvccBytes: Uint8Array<ArrayBuffer> | null = null;
+
+    if (!resolved) {
+      const accelOrder: HardwareAcceleration[] = this.#preferSoftware
+        ? ['prefer-software', 'no-preference']
+        : ['prefer-hardware', 'no-preference'];
+
+      if (codecKind === 'h265' && this.#preferHvcc) {
+        const hvcc = frameHvcc ?? this.#getCachedHvcc();
+        if (hvcc) {
+          const hvccConfig = await this.#probeCandidates(
+            getH265CodecCandidates(data, { prefix: 'hvc1' }),
+            accelOrder,
+            hvcc,
+          );
+          if (hvccConfig) {
+            resolved = { config: hvccConfig, useHvcc: true };
+            resolvedHvccBytes = hvcc;
+          }
+        }
+      }
+
+      if (!resolved) {
+        const annexBConfig = await this.#probeCandidates(
+          getVideoCodecCandidates(codecKind, data),
+          accelOrder,
+        );
+        if (annexBConfig) {
+          resolved = { config: annexBConfig, useHvcc: false };
+        }
+      }
+
+      if (!resolved && codecKind === 'h265') {
+        const hvcc = frameHvcc ?? this.#getCachedHvcc();
+        if (hvcc) {
+          const hvccConfig = await this.#probeCandidates(
+            getH265CodecCandidates(data, { prefix: 'hvc1' }),
+            accelOrder,
+            hvcc,
+          );
+          if (hvccConfig) {
+            resolved = { config: hvccConfig, useHvcc: true };
+            resolvedHvccBytes = hvcc;
+          }
+        }
+      }
+
+      if (resolved && !resolved.useHvcc) {
+        this.#configCache.set(cacheKey, resolved);
+      }
+    }
+
+    if (probeGeneration !== this.#generation) {
+      return false;
+    }
+
+    if (!resolved) {
+      const label = codecKind === 'h265' ? 'H.265' : 'H.264';
+      throw new VideoCodecUnsupportedError(
+        `${label} codec ${parsedCodec ?? 'fallback candidates'} is not supported by this browser`,
+      );
     }
 
     this.#decoder = new VideoDecoder({
@@ -347,15 +531,22 @@ class WorkerH264Decoder {
     });
     this.#decoder.addEventListener('dequeue', this.#callbacks.dequeue);
     try {
-      this.#decoder.configure(supportedConfig);
-      this.#configuredCodec = supportedConfig.codec;
+      this.#decoder.configure(resolved.config);
+      this.#configuredCodec = resolved.config.codec;
+      this.#configuredKind = codecKind;
       this.#streamCodec = parsedCodec;
-      this.#activeConfig = supportedConfig;
+      this.#activeConfig = resolved.config;
+      this.#useHvccMode = resolved.useHvcc;
+      this.#configuredHvccBytes = resolved.useHvcc ? resolvedHvccBytes : null;
+      return true;
     } catch (error) {
       this.#decoder.close();
       this.#decoder = null;
       this.#configuredCodec = null;
+      this.#configuredKind = null;
       this.#activeConfig = null;
+      this.#useHvccMode = false;
+      this.#configuredHvccBytes = null;
       throw error;
     }
   }
@@ -439,6 +630,13 @@ class ImageRenderWorkerRuntime {
    * leaves the panel waiting for a random-access point it already had.
    */
   #h264ProtectedQueueCount = 0;
+  /**
+   * Startup GOP retained until the decoder produces its first output frame, so
+   * a one-way decoder strategy fallback (H.265 Annex-B -> hvcC or hardware ->
+   * software) can immediately replay from the IRAP/IDR in memory without
+   * flashing an error or round-tripping through bootstrap cooldowns.
+   */
+  #h264StartupGopFrames: ImageWorkerFrameEnvelope[] = [];
   #h264LastEnqueuedTimeNs: bigint | null = null;
   #h264FrameIntervalMs = 0;
   #lastH264BootstrapRequestAt = -Infinity;
@@ -534,10 +732,17 @@ class ImageRenderWorkerRuntime {
         this.#pendingFrame = null;
         this.#pendingH264Frames = [];
         this.#h264ProtectedQueueCount = 0;
+        this.#h264StartupGopFrames = [];
         this.#disposePendingH264Output();
         this.#haltUntilReset = false;
         this.#resetH264RuntimeState();
-        this.#decoder.reset();
+        if (!message.preserveFrame) {
+          this.#h264RecentConfig = [];
+          this.#h264ConfigBeforeIdr = [];
+          this.#decoder.clearStreamState();
+        } else {
+          this.#decoder.reset();
+        }
         this.#disposeAuxiliaryDecodeState();
         if (!message.preserveFrame) {
           this.#disposeCachedBitmap();
@@ -552,6 +757,7 @@ class ImageRenderWorkerRuntime {
         this.#pendingFrame = null;
         this.#pendingH264Frames = [];
         this.#h264ProtectedQueueCount = 0;
+        this.#h264StartupGopFrames = [];
         this.#disposePendingH264Output();
         this.#haltUntilReset = false;
         this.#decoder.dispose();
@@ -568,6 +774,7 @@ class ImageRenderWorkerRuntime {
     this.#pendingFrame = null;
     this.#pendingH264Frames = [];
     this.#h264ProtectedQueueCount = 0;
+    this.#h264StartupGopFrames = [];
     this.#disposePendingH264Output();
     this.#haltUntilReset = false;
     this.#resetH264RuntimeState();
@@ -583,21 +790,24 @@ class ImageRenderWorkerRuntime {
       this.#emitStatus({ phase: 'idle' });
     }
 
-    const h264Frames = frames.filter(isH264Frame).slice(0, H264_SEEK_MAX_FRAMES);
-    if (h264Frames.length === 0 || !h264Frames.some((frame) => containsH264IdrNal(frame.data))) {
+    const videoFrames = frames.filter(isH264Frame).slice(0, H264_SEEK_MAX_FRAMES);
+    if (
+      videoFrames.length === 0 ||
+      !videoFrames.some((frame) => containsVideoIdrNal(frameVideoCodec(frame), frame.data))
+    ) {
       this.#beginWaitForH264Idr();
       this.#emitMetricsIfDue(true);
       return;
     }
 
-    for (const frame of h264Frames) {
+    for (const frame of videoFrames) {
       this.#enqueueH264Frame(frame, { applyBackpressure: false });
     }
     this.#h264ProtectedQueueCount = this.#pendingH264Frames.length;
     // The decoder now stands at the batch's last frame: the next live frame is
     // judged against it (a paused forward seek right after this repair must not
     // decode its delta on these references).
-    const position = h264StreamPosition(h264Frames.map((frame) => timeToKey(frame.receiveTime)));
+    const position = h264StreamPosition(videoFrames.map((frame) => timeToKey(frame.receiveTime)));
     this.#h264LastEnqueuedTimeNs = position.lastTimeNs;
     this.#h264FrameIntervalMs = position.frameIntervalMs;
 
@@ -612,12 +822,13 @@ class ImageRenderWorkerRuntime {
     options: { applyBackpressure?: boolean } = {},
   ): void {
     const live = options.applyBackpressure !== false;
+    const codec = frameVideoCodec(frame);
     this.#h264RecentConfig = updateH264ConfigPackets(this.#h264RecentConfig, frame);
     if (live) {
       this.#trackH264Cadence(frame);
     }
-    if (this.#h264WaitingForIdr && !containsH264IdrNal(frame.data)) {
-      if (isH264ConfigOnly(frame.data)) {
+    if (this.#h264WaitingForIdr && !containsVideoIdrNal(codec, frame.data)) {
+      if (isVideoConfigOnly(codec, frame.data)) {
         this.#h264ConfigBeforeIdr = updateH264ConfigPackets(
           this.#h264ConfigBeforeIdr,
           frame,
@@ -631,7 +842,7 @@ class ImageRenderWorkerRuntime {
       }
       return;
     }
-    if (containsH264IdrNal(frame.data)) {
+    if (containsVideoIdrNal(codec, frame.data)) {
       this.#clearWaitForH264Idr();
       if (this.#h264ConfigBeforeIdr.length > 0) {
         this.#pendingH264Frames.push(...this.#h264ConfigBeforeIdr);
@@ -665,7 +876,7 @@ class ImageRenderWorkerRuntime {
       return;
     }
     if (
-      !containsH264IdrNal(frame.data) &&
+      !containsVideoIdrNal(frameVideoCodec(frame), frame.data) &&
       isH264StreamDiscontinuity(gapMs, this.#h264FrameIntervalMs)
     ) {
       this.#droppedH264Frames += this.#pendingH264Frames.length;
@@ -892,8 +1103,30 @@ class ImageRenderWorkerRuntime {
         const kind = getCompressedKind(frame.format);
         const sortKey = timeToKey(frame.receiveTime);
 
-        if (kind === 'h264') {
-          await this.#decoder.submitFrame(frame, bytes, sortKey);
+        if (isVideoCodecKind(kind)) {
+          if (!this.#decoder.hasProducedOutput) {
+            if (containsVideoIdrNal(kind, bytes)) {
+              const prefixConfig = this.#h264StartupGopFrames.filter(
+                (entry) =>
+                  entry.kind === 'compressed' &&
+                  isVideoConfigOnly(kind, entry.data),
+              );
+              this.#h264StartupGopFrames = [...prefixConfig, frame];
+            } else if (isVideoConfigOnly(kind, bytes)) {
+              if (!this.#h264StartupGopFrames.some((entry) => entry.kind === 'compressed' && containsVideoIdrNal(kind, entry.data))) {
+                this.#h264StartupGopFrames = updateH264ConfigPackets(
+                  this.#h264StartupGopFrames,
+                  frame,
+                );
+              }
+            } else if (
+              this.#h264StartupGopFrames.length > 0 &&
+              this.#h264StartupGopFrames.length < H264_SEEK_MAX_FRAMES
+            ) {
+              this.#h264StartupGopFrames.push(frame);
+            }
+          }
+          await this.#decoder.submitFrame(frame, bytes, sortKey, kind);
           if (epoch !== this.#epoch) {
             return;
           }
@@ -978,6 +1211,7 @@ class ImageRenderWorkerRuntime {
     sourceFrame: ImageWorkerFrameEnvelope;
     decodeMs: number;
   }): void {
+    this.#h264StartupGopFrames = [];
     const frameTimeNs = timeToKey(output.sourceFrame.receiveTime);
     this.#lastDecodedH264TimeNs = frameTimeNs;
     this.#h264DecodeMs = updateDecodeDurationEwma(this.#h264DecodeMs, output.decodeMs);
@@ -1089,9 +1323,36 @@ class ImageRenderWorkerRuntime {
   }
 
   #handleH264DecoderError(error: Error): void {
-    console.warn('ImageRenderWorker: H.264 decode failed', error);
-    this.#decoder.noteError();
+    console.warn('ImageRenderWorker: video decode failed', error);
+    if (error instanceof VideoCodecUnsupportedError) {
+      this.#haltUntilReset = true;
+      this.#pendingFrame = null;
+      this.#pendingH264Frames = [];
+      this.#h264ProtectedQueueCount = 0;
+      this.#h264StartupGopFrames = [];
+      this.#resyncH264Decoder(true);
+      this.#emitStatus({ phase: 'error', message: error.message });
+      this.#emitMetricsIfDue(true);
+      return;
+    }
+    const switchedStrategy = this.#decoder.noteError();
     this.#resyncH264Decoder(true);
+    if (switchedStrategy && this.#h264StartupGopFrames.length > 0) {
+      const replay = this.#h264StartupGopFrames;
+      this.#h264StartupGopFrames = [];
+      this.#pendingH264Frames = [...replay, ...this.#pendingH264Frames].slice(
+        0,
+        H264_SEEK_MAX_FRAMES,
+      );
+      this.#h264ProtectedQueueCount = Math.min(replay.length, this.#pendingH264Frames.length);
+      this.#clearWaitForH264Idr();
+      this.#emitMetricsIfDue(true);
+      if (!this.#isProcessing) {
+        void this.#drainLatestFrame();
+      }
+      return;
+    }
+    this.#h264StartupGopFrames = [];
     const recovery = selectLatestCompleteH264Gop(
       this.#pendingH264Frames,
       this.#h264RecentConfig,
@@ -1529,7 +1790,11 @@ function ensureOwnedBytes(data: Uint8Array): Uint8Array<ArrayBuffer> {
 }
 
 function isH264Frame(frame: ImageWorkerFrameEnvelope): boolean {
-  return frame.kind === 'compressed' && getCompressedKind(frame.format) === 'h264';
+  return frame.kind === 'compressed' && isVideoCodecKind(getCompressedKind(frame.format));
+}
+
+function frameVideoCodec(frame: ImageWorkerFrameEnvelope): VideoCodecKind {
+  return frame.kind === 'compressed' ? resolveVideoCodecFromFormat(frame.format) : 'h264';
 }
 
 function h264QueueSpanMs(frames: ImageWorkerFrameEnvelope[]): number {
@@ -1537,10 +1802,10 @@ function h264QueueSpanMs(frames: ImageWorkerFrameEnvelope[]): number {
     return 0;
   }
   const first = frames.find(
-    (frame) => !isH264Frame(frame) || !isH264ConfigOnly(frame.data),
+    (frame) => !isH264Frame(frame) || !isVideoConfigOnly(frameVideoCodec(frame), frame.data),
   );
   const last = frames.findLast(
-    (frame) => !isH264Frame(frame) || !isH264ConfigOnly(frame.data),
+    (frame) => !isH264Frame(frame) || !isVideoConfigOnly(frameVideoCodec(frame), frame.data),
   );
   if (!first || !last) {
     return 0;

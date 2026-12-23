@@ -30,8 +30,8 @@ export const PanelTabAddPanelDefinitionsSubmenus: React.FC<PanelTabAddPanelDefin
   <>
     {definitions.map((def) => (
       <DropdownMenuSub key={def.type}>
-        <DropdownMenuSubTrigger data-testid={`panel-tab-add-type-${def.type}`}>
-          <PanelTypeIcon type={def.type} className="h-3.5 w-3.5 shrink-0 opacity-70 mr-1.5" />
+        <DropdownMenuSubTrigger className="gap-2" data-testid={`panel-tab-add-type-${def.type}`}>
+          <PanelTypeIcon type={def.type} className="h-3.5 w-3.5 shrink-0 opacity-70" />
           {formatMessage({
             id: `panels.${PANEL_TYPE_MESSAGE_SLUG[def.type]}.defaultTitle`,
             defaultMessage: def.defaultTitle,
