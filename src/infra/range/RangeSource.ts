@@ -88,9 +88,13 @@ export interface RangeSourceOptions {
 
 const MAX_RUN_BLOCKS = 8; // 4 MiB per request
 const MAX_PARALLEL = 6;
-const PREFETCH_PARALLEL = 2;
+const PREFETCH_PARALLEL = 3;
 const PREFETCH_RUN_BLOCKS = 4; // 2 MiB: bounds what an abort wastes
-/** Read-ahead waits this long after the last demand read, so a seek owns the link. */
+/** Active prefetch runs behind a demand read by more than this distance are stale and aborted. */
+const NEAR_PREFETCH_DISTANCE_BLOCKS = 16; // 8 MiB
+/** Forward sequential prefetch runs up to the read-ahead cache horizon are preserved unless slots overflow. */
+const FORWARD_PREFETCH_KEEP_BLOCKS = 512; // 256 MiB
+/** Read-ahead pauses briefly after an anchor replacement (`replace: true`), so a seek owns the link. */
 const PREFETCH_QUIET_MS = 120;
 const MAX_ATTEMPTS = 4;
 const DEFAULT_STALL_TIMEOUT_MS = 20_000;
@@ -203,7 +207,7 @@ export class RangeSource implements RenewableUrl {
   #progress?: (p: RangeProgress) => void;
   #progressTimer?: ReturnType<typeof setTimeout>;
   #lastProgressAt = 0;
-  #lastDemandAt = 0;
+  #prefetchPausedUntil = 0;
   #probe?: AbortController;
   #rangeSupported = false;
   /** Set when a 200 answered a ranged request: that one response fills the cache. */
@@ -434,7 +438,7 @@ export class RangeSource implements RenewableUrl {
     if (options?.replace) {
       // A moved read-ahead anchor means a seek or a cursor restart: its demand reads follow
       // within milliseconds and must own the link, so read-ahead starts only after a quiet gap.
-      this.#lastDemandAt = Date.now();
+      this.#prefetchPausedUntil = Date.now() + PREFETCH_QUIET_MS;
       this.#queue = this.#queue.filter((run) => {
         if (run.kind !== 'prefetch') return true;
         this.#dropRun(run, abortError());
@@ -485,10 +489,62 @@ export class RangeSource implements RenewableUrl {
       created = true;
       k = j + 1;
     }
-    if (kind === 'demand') this.#lastDemandAt = Date.now();
     if (created && kind === 'demand') {
-      // The link is shared: in-flight read-ahead yields to a read someone is waiting for.
-      for (const run of [...this.#active]) if (run.kind === 'prefetch') this.#abortRun(run);
+      // Drop/abort stale prefetch runs that are far behind or beyond the forward horizon of this
+      // demand read (e.g. a seek while paused), and only abort healthy near sequential prefetches
+      // if live active + queued demand runs would otherwise overflow MAX_PARALLEL.
+      const distanceFromDemand = (run: Run): number => {
+        if (run.last < first) return first - run.last;
+        if (run.first > last) return run.first - last;
+        return 0;
+      };
+      const hasUncachedGap = (fromBlock: number, toBlock: number): boolean => {
+        for (let b = fromBlock; b <= toBlock; b++) {
+          if (!store.has(b) && !this.#blockRun.has(b)) return true;
+        }
+        return false;
+      };
+      const isStalePrefetch = (run: Run): boolean => {
+        if (run.last < first - NEAR_PREFETCH_DISTANCE_BLOCKS) return true;
+        if (run.first > last + FORWARD_PREFETCH_KEEP_BLOCKS) return true;
+        // A forward prefetch beyond NEAR_PREFETCH_DISTANCE_BLOCKS with uncached gap blocks in
+        // between belongs to a different region (e.g. a paused backward seek), not contiguous
+        // sequential read-ahead.
+        if (run.first > last + NEAR_PREFETCH_DISTANCE_BLOCKS && hasUncachedGap(last + 1, run.first - 1)) {
+          return true;
+        }
+        return false;
+      };
+      let purgedStale = false;
+      this.#queue = this.#queue.filter((run) => {
+        if (run.kind !== 'prefetch' || !isStalePrefetch(run)) return true;
+        this.#dropRun(run, abortError());
+        purgedStale = true;
+        return false;
+      });
+      const activePrefetches = [...this.#active]
+        .filter((run) => run.kind === 'prefetch' && !run.controller.signal.aborted)
+        .sort((a, b) => distanceFromDemand(b) - distanceFromDemand(a));
+      const keptPrefetches: Run[] = [];
+      for (const run of activePrefetches) {
+        if (isStalePrefetch(run)) {
+          this.#abortRun(run);
+          purgedStale = true;
+        } else {
+          keptPrefetches.push(run);
+        }
+      }
+      if (purgedStale) {
+        this.#prefetchPausedUntil = Math.max(this.#prefetchPausedUntil, Date.now() + PREFETCH_QUIET_MS);
+      }
+      const liveActiveCount = [...this.#active].filter((run) => !run.controller.signal.aborted).length;
+      const queuedDemand = this.#queue.filter((r) => r.kind === 'demand').length;
+      let overflow = liveActiveCount + queuedDemand - MAX_PARALLEL;
+      for (const run of keptPrefetches) {
+        if (overflow <= 0) break;
+        this.#abortRun(run);
+        overflow -= 1;
+      }
     }
     this.#pump();
     return waits;
@@ -513,17 +569,18 @@ export class RangeSource implements RenewableUrl {
       if (demandQueued) {
         next = this.#queue.find((r) => r.kind === 'demand');
       } else if (this.#queue.length > 0) {
-        const demandActive = [...this.#active].some((r) => r.kind === 'demand');
-        const quietFor = Date.now() - this.#lastDemandAt;
-        if (demandActive || quietFor < PREFETCH_QUIET_MS) {
+        const pauseRemaining = this.#prefetchPausedUntil - Date.now();
+        if (pauseRemaining > 0) {
           this.#pumpTimer ??= setTimeout(() => {
             this.#pumpTimer = undefined;
             this.#pump();
-          }, Math.max(20, PREFETCH_QUIET_MS - quietFor));
+          }, Math.max(20, pauseRemaining));
           return;
         }
+        const demandActive = [...this.#active].filter((r) => r.kind === 'demand').length;
         const prefetchActive = [...this.#active].filter((r) => r.kind === 'prefetch').length;
-        if (prefetchActive < PREFETCH_PARALLEL) next = this.#queue.find((r) => r.kind === 'prefetch');
+        const prefetchCap = demandActive > 0 ? Math.min(2, MAX_PARALLEL - demandActive) : PREFETCH_PARALLEL;
+        if (prefetchActive < prefetchCap) next = this.#queue.find((r) => r.kind === 'prefetch');
       }
       if (!next) return;
       this.#queue.splice(this.#queue.indexOf(next), 1);

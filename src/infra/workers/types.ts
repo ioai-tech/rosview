@@ -84,6 +84,28 @@ export interface SourceInitProgress {
 
 export type SourceInitProgressCallback = (progress: SourceInitProgress) => void;
 
+/**
+ * Outcome of a playback cursor batch read so the player can unambiguously
+ * distinguish sparse/low-FPS gaps (`ahead`) and end-of-recording tails
+ * (`exhausted`) from real I/O stalls (`starved`).
+ */
+export type CursorBatchStatus = 'data' | 'ahead' | 'exhausted' | 'starved';
+
+export interface CursorBatchResult<T = unknown> {
+  messages: MessageEvent<T>[];
+  status: CursorBatchStatus;
+  /** Latest timestamp the cursor is known to have read through (for `data` or `ahead`). */
+  readThroughTime?: Time;
+  /** Duration of messages currently queued ahead in the worker cursor (ms). */
+  queuedDurationMs: number;
+  /** Number of messages currently queued ahead in the worker cursor. */
+  queuedMessages: number;
+  /** True when a `data` batch stopped early on `maxMessages`/`maxWallTimeMs` with more in-window messages queued. */
+  truncated?: boolean;
+  /** True for combined multi-file cursors when at least one sibling is currently `starved`. */
+  hasStarvedChild?: boolean;
+}
+
 /** `T` is the deserialized message payload carried in {@link MessageEvent.message}. */
 export interface IMessageCursor<T = unknown> {
   next(): Promise<IteratorResult<MessageEvent<T>>>;
@@ -96,6 +118,14 @@ export interface IMessageCursor<T = unknown> {
     durationMs: number,
     options?: { maxMessages?: number; maxWallTimeMs?: number; endTime?: Time; waitForData?: boolean },
   ): Promise<MessageEvent<T>[]>;
+  /**
+   * Like `nextBatch`, but also reports why a batch is empty (`ahead`,
+   * `exhausted`, or `starved`) plus worker queue depth in the same RPC.
+   */
+  nextBatchWithStatus?(
+    durationMs: number,
+    options?: { maxMessages?: number; maxWallTimeMs?: number; endTime?: Time; waitForData?: boolean },
+  ): Promise<CursorBatchResult<T>>;
   end(): Promise<void>;
 }
 

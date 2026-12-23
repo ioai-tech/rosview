@@ -137,4 +137,66 @@ describe('CombinedMessageCursor', () => {
     expect(receivedEndTime).toEqual({ sec: 1, nsec: 0 });
     expect(batch).toHaveLength(2);
   });
+
+  it('merges child statuses cleanly in nextBatchWithStatus (data > starved > ahead > exhausted)', async () => {
+    const childWithStatus = (
+      status: 'data' | 'ahead' | 'exhausted' | 'starved',
+      messages: ReturnType<typeof msg>[] = [],
+      readThroughSec?: number,
+    ): IMessageCursor<unknown> => ({
+      next: async () => ({ done: true, value: undefined }),
+      nextBatch: async () => messages,
+      nextBatchWithStatus: async () => ({
+        messages,
+        status,
+        readThroughTime: readThroughSec == undefined ? undefined : { sec: readThroughSec, nsec: 0 },
+        queuedDurationMs: 0,
+        queuedMessages: 0,
+      }),
+      end: async () => {},
+    });
+
+    const starvedMix = new CombinedMessageCursor([
+      { cursor: childWithStatus('ahead', [], 5), sourceIndex: 0 },
+      { cursor: childWithStatus('starved', []), sourceIndex: 1 },
+    ]);
+    expect((await starvedMix.nextBatchWithStatus(500)).status).toBe('starved');
+
+    const aheadMix = new CombinedMessageCursor([
+      { cursor: childWithStatus('ahead', [], 5), sourceIndex: 0 },
+      { cursor: childWithStatus('exhausted', []), sourceIndex: 1 },
+    ]);
+    const aheadResult = await aheadMix.nextBatchWithStatus(500);
+    expect(aheadResult.status).toBe('ahead');
+    expect(aheadResult.readThroughTime).toEqual({ sec: 5, nsec: 0 });
+
+    const allExhausted = new CombinedMessageCursor([
+      { cursor: childWithStatus('exhausted', []), sourceIndex: 0 },
+      { cursor: childWithStatus('exhausted', []), sourceIndex: 1 },
+    ]);
+    expect((await allExhausted.nextBatchWithStatus(500)).status).toBe('exhausted');
+
+    const withData = new CombinedMessageCursor([
+      { cursor: childWithStatus('data', [msg('/a', 2)], 2), sourceIndex: 0 },
+      { cursor: childWithStatus('starved', []), sourceIndex: 1 },
+    ]);
+    const dataResult = await withData.nextBatchWithStatus(500);
+    expect(dataResult.status).toBe('data');
+    expect(dataResult.messages).toHaveLength(1);
+    expect(dataResult.hasStarvedChild).toBe(true);
+    expect(dataResult.readThroughTime).toBeUndefined();
+    expect(dataResult.truncated).toBe(false);
+    expect(getMessageSourceIndex(dataResult.messages[0])).toBe(0);
+
+    // Heterogeneous speed: min readThroughTime across active children, exhausted child excluded from queuedDurationMs.
+    const slowFast = new CombinedMessageCursor([
+      { cursor: childWithStatus('data', [msg('/a', 1)], 1), sourceIndex: 0 },
+      { cursor: childWithStatus('data', [msg('/b', 3)], 3), sourceIndex: 1 },
+      { cursor: childWithStatus('exhausted', []), sourceIndex: 2 },
+    ]);
+    const slowFastResult = await slowFast.nextBatchWithStatus(500);
+    expect(slowFastResult.status).toBe('data');
+    expect(slowFastResult.hasStarvedChild).toBe(false);
+    expect(slowFastResult.readThroughTime).toEqual({ sec: 1, nsec: 0 });
+  });
 });

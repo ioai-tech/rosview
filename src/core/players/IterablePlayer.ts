@@ -16,11 +16,12 @@ import { useMessagePipelineStore } from '@/core/pipeline/store';
 import { BackgroundReadGate } from './backgroundReadGate';
 import { readErrorKind } from './readErrorKind';
 import type { ISourceHandle } from '@/infra/workers/ISourceHandle';
-import type { IMessageCursor, SourceInitProgress } from '@/infra/workers/types';
+import type { CursorBatchResult, IMessageCursor, SourceInitProgress } from '@/infra/workers/types';
 import { isTimeoutError, withTimeout } from '@/shared/utils/asyncTimeout';
 import type { Range } from '@/shared/utils/ranges';
-import { addMs, toNano } from '@/shared/utils/time';
+import { addMs, fromNano, toNano } from '@/shared/utils/time';
 import { PlaybackClock } from './PlaybackClock';
+import { PlaybackPacer } from './playbackPacer';
 import {
   PLAYBACK_BUFFER_PREPARE_AHEAD_MS,
   PLAYBACK_CURSOR_CLOSE_TIMEOUT_MS,
@@ -31,12 +32,11 @@ import {
 
 const PIPELINE_EMIT_INTERVAL_MS = 200;
 const DEFAULT_SAMPLING_FPS = 30;
-const MAX_SAMPLING_FPS = 45;
+const MAX_SAMPLING_FPS = 60;
+/** Absorbs sub-millisecond RAF cadence jitter on 60 Hz monitors so 30/60 FPS ticks never stutter. */
+const RAF_TICK_TOLERANCE_MS = 2;
 const LOAD_PROGRESS_POLL_INTERVAL_MS = 1000;
 const TRANSPORT_DIAGNOSTICS_POLL_INTERVAL_MS = 2000;
-const BACKFILL_STALE_THRESHOLD_NS = 1_000_000_000n;
-const BACKFILL_STALE_TOPIC_PERIOD_MULTIPLIER = 3;
-const STALE_TOPIC_REFRESH_COOLDOWN_MS = 500;
 const SLOW_DISTRIBUTION_MS = 16;
 const RANGE_READ_MAX_MESSAGES = 80_000;
 const RANGE_READ_BATCH_MESSAGES = 2048;
@@ -47,9 +47,10 @@ const RANGE_READ_BATCH_WALL_MS = 16;
 const RANGE_READ_PLAYING_BATCH_WALL_MS = 4;
 const RANGE_READ_PLAYING_YIELD_MS = 16;
 const PLAYBACK_PREFETCH_LOW_WATER = 64;
-const PLAYBACK_PREFETCH_AHEAD_MS = 250;
-const PLAYBACK_PREFETCH_MAX_MESSAGES = 512;
-const PLAYBACK_BUFFERING_DELAY_MS = 500;
+const PLAYBACK_PREFETCH_AHEAD_MS = 300;
+const PLAYBACK_PREFETCH_MAX_MESSAGES = 1024;
+/** Maximum back-to-back worker queue pulls between animation frames when the worker already has buffered messages. */
+const PLAYBACK_MAX_IMMEDIATE_REFILLS = 3;
 
 function compareMessagesByReceiveTime(a: MessageEvent, b: MessageEvent): number {
   const diff = toNano(a.receiveTime) - toNano(b.receiveTime);
@@ -184,6 +185,9 @@ export class IterablePlayer implements Player {
   private _prefetchPromise?: Promise<void>;
   private _prefetchStartedAtMs: number | undefined;
   private _prefetchRequestId = 0;
+  private _immediateRefillCount = 0;
+  private _shouldRefillImmediately = false;
+  private _hasStarvedSibling = false;
   /**
    * Play was requested before initialization finished (the transport is
    * clickable under the loading overlay). Starting the clock then would anchor
@@ -199,12 +203,11 @@ export class IterablePlayer implements Player {
   private _lastTickWallMs = 0;
   private _pageSuspended = false;
   private _emptyBatchStreak = 0;
-  private _emptyBatchStartedAtMs: number | undefined;
   private _cursorRebuildCount = 0;
   private _fallbackBackfillCount = 0;
-  private _lastStaleRefreshMs = 0;
-  private _staleRefreshInFlight = false;
+  private _unseenBackfillEpoch: number | undefined;
   private _isBuffering = false;
+  private _pacer = new PlaybackPacer();
   private _loadProgressRefreshInFlight = false;
   private _preparePlaybackBufferInFlight = false;
   private _preparePlaybackBufferQueued = false;
@@ -221,7 +224,6 @@ export class IterablePlayer implements Player {
   private _rpcTimeoutMs = PLAYBACK_RPC_TIMEOUT_MS;
   private _cursorCloseTimeoutMs = PLAYBACK_CURSOR_CLOSE_TIMEOUT_MS;
   private _sourceFailureThreshold = PLAYBACK_SOURCE_FAILURE_THRESHOLD;
-  private _topicLastMessageNs = new Map<string, bigint>();
   private _highFrequencyConsumerSignature = "";
   private _playbackEpoch = 0;
   private _debugEnabled =
@@ -394,22 +396,28 @@ export class IterablePlayer implements Player {
     return false;
   }
 
+  private _hasOrderedConsumers(): boolean {
+    for (const consumer of this._highFrequencyConsumersById.values()) {
+      if (consumer.mode === "all") return true;
+    }
+    return false;
+  }
+
   private _syncBackgroundReadGate(): void {
     const playingVideo = this._isPlaying && !this._pageSuspended && this._hasVideoConsumers();
     this._backgroundReads.setPlaybackActive(playingVideo);
     this._backgroundReads.setPlaybackPriority(
       playingVideo &&
         (this._isBuffering ||
-          (this._prefetchPromise != undefined && this._prefetchedMessages.length < PLAYBACK_PREFETCH_LOW_WATER)),
+          this._pacer.pacing ||
+          (this._prefetchPromise != undefined &&
+            !this._pacer.cursorExhausted &&
+            this._prefetchedMessages.length < PLAYBACK_PREFETCH_LOW_WATER)),
     );
   }
 
   private _isOrderedHighFrequencyTopic(topic: string): boolean {
     return this._highFrequencyConsumersByTopic.get(topic)?.some((consumer) => consumer.mode === "all") === true;
-  }
-
-  private _isVideoHighFrequencyTopic(topic: string): boolean {
-    return this._highFrequencyConsumersByTopic.get(topic)?.some((consumer) => consumer.lane === "video") === true;
   }
 
   private _latestOnlyHighFrequencyTopics(): string[] {
@@ -541,7 +549,10 @@ export class IterablePlayer implements Player {
         this._noteSourceSuccess();
       }
       if (messages.length > 0) {
-        this._distributeMessages(messages, time);
+        this._distributeMessages(messages, time, {
+          enforceMonotonic: this._isPlaying,
+          dropEqual: this._isPlaying,
+        });
         this._lastPipelineEmitMs = 0;
         this._emitState();
       }
@@ -662,11 +673,11 @@ export class IterablePlayer implements Player {
     this._emitState();
 
     try {
-      this._advancePlaybackEpoch();
+      this._advancePlaybackEpoch({ clearDeliveredHistory: true });
       this._initialization = await this._source.initialize(args, (progress) => {
         this._applyInitProgress(progress);
       });
-      this._topicLastMessageNs.clear();
+      this._pacer.resetEpoch(toNano(this._initialization.start), { clearDeliveredHistory: true });
       this._topicReadErrors.clear();
       this._currentTime = this._initialization.start;
       this._state.presence = "ready";
@@ -845,14 +856,13 @@ export class IterablePlayer implements Player {
   }
 
   private async _seekAsync(time: Time): Promise<void> {
-    const epoch = this._advancePlaybackEpoch();
     const seekTime = this._clampToRange(time);
     const now = performance.now();
     this._cancelRaf();
     this._currentTime = seekTime;
+    const epoch = this._advancePlaybackEpoch({ clearDeliveredHistory: true });
     this._clock.seek(seekTime, now);
     this._lastTickWallMs = now;
-    this._topicLastMessageNs.clear();
     this._notifyTimeSubscribers(seekTime);
     this._lastPipelineEmitMs = 0;
     // A paused seek reads only the frame at the new time; read-ahead belongs to playback.
@@ -925,7 +935,7 @@ export class IterablePlayer implements Player {
       if (!this._isPlaybackEpochCurrent(epoch)) return;
       this._currentTime = this._clampToRange(msg.receiveTime);
       this._clock.seek(this._currentTime, performance.now());
-      this._topicLastMessageNs.clear();
+      this._pacer.resetEpoch(toNano(this._currentTime), { clearDeliveredHistory: true });
       // Announce the new time before delivering frames, as seek does: panels
       // clear on a rewind, and frames delivered first would be wiped.
       this._notifyTimeSubscribers(this._currentTime);
@@ -1003,7 +1013,7 @@ export class IterablePlayer implements Player {
     this._state.activeData = undefined;
     this._initialization = undefined;
     this._clock = new PlaybackClock();
-    this._topicLastMessageNs.clear();
+    this._pacer.resetEpoch(0n, { clearDeliveredHistory: true });
     this._highFrequencyConsumersById.clear();
     this._highFrequencyConsumersByTopic.clear();
     this._emitState();
@@ -1016,15 +1026,19 @@ export class IterablePlayer implements Player {
     }
   }
 
-  private _advancePlaybackEpoch(): number {
+  private _advancePlaybackEpoch(options: { clearDeliveredHistory?: boolean } = {}): number {
     this._playbackEpoch += 1;
     this._prefetchRequestId += 1;
     this._prefetchPromise = undefined;
     this._prefetchStartedAtMs = undefined;
+    this._immediateRefillCount = 0;
+    this._shouldRefillImmediately = false;
+    this._hasStarvedSibling = false;
     this._prefetchedMessages = [];
     this._emptyBatchStreak = 0;
-    this._emptyBatchStartedAtMs = undefined;
+    this._pacer.resetEpoch(toNano(this._currentTime), options);
     this._setBuffering(false);
+    this._syncBackgroundReadGate();
     return this._playbackEpoch;
   }
 
@@ -1131,8 +1145,19 @@ export class IterablePlayer implements Player {
     useMessagePipelineStore.getState().setPlayerState(this._state);
   }
 
-  private _distributeMessages(messages: MessageEvent[], referenceTime?: Time) {
+  private _distributeMessages(
+    messages: MessageEvent[],
+    referenceTime?: Time,
+    options?: { enforceMonotonic?: boolean; dropEqual?: boolean; exemptOrdered?: boolean },
+  ) {
     if (messages.length === 0) return;
+    if (options?.enforceMonotonic) {
+      messages = this._pacer.filterMonotonic(messages, {
+        dropEqual: options.dropEqual,
+        exemptTopic: options.exemptOrdered ? (topic) => this._isOrderedHighFrequencyTopic(topic) : undefined,
+      });
+      if (messages.length === 0) return;
+    }
     const startedAt = this._debugEnabled ? performance.now() : 0;
     const messagesForSubscribers: MessageEvent[] = [];
     const latestMessagesForHighFrequencyConsumers = new Map<string, MessageEvent>();
@@ -1140,8 +1165,8 @@ export class IterablePlayer implements Player {
     const topicsWithSubscribers = new Set<string>();
 
     if (this._topicReadErrors.size > 0) this._clearTopicReadErrors(new Set(messages.map((m) => m.topic)));
+    this._pacer.recordDelivered(messages);
     for (const msg of messages) {
-      this._topicLastMessageNs.set(msg.topic, toNano(msg.receiveTime));
       const subscriberIds = this._subscriberIdsByTopic.get(msg.topic);
       if (subscriberIds && subscriberIds.length > 0) {
         messagesForSubscribers.push(msg);
@@ -1336,6 +1361,7 @@ export class IterablePlayer implements Player {
   private async _tickAsync(): Promise<void> {
     if (!this._isPlaying || this._pageSuspended) return;
     try {
+      this._immediateRefillCount = 0;
       const now = performance.now();
       if (this._connection?.reconnecting) {
         // The network is gone: playback waits at the playhead (the frames it would show cannot be
@@ -1345,39 +1371,97 @@ export class IterablePlayer implements Player {
         this._lastTickWallMs = now;
         return;
       }
-      const slowRead =
-        this._prefetchStartedAtMs != undefined &&
-        now - this._prefetchStartedAtMs >= PLAYBACK_BUFFERING_DELAY_MS;
-      if (slowRead && this._prefetchedMessages.length === 0) {
+
+      // Check buffering before the sampling-FPS RAF gate without mutating pacing
+      // or fast-forward catch-up state, so stalls engage promptly at 500 ms.
+      const preCheckCurrentNs = toNano(this._currentTime);
+      if (
+        this._pacer.shouldBufferNow({
+          nowMs: now,
+          currentTimeNs: preCheckCurrentNs,
+          prefetchedCount: this._prefetchedMessages.length,
+          prefetchStartedAtMs: this._prefetchStartedAtMs,
+        })
+      ) {
         this._setBuffering(true);
         this._clock.seek(this._currentTime, now);
         this._ensurePlaybackPrefetch(this._playbackEpoch, this._currentTime, 1);
         return;
       }
+      if (this._isBuffering) {
+        this._setBuffering(false);
+        this._clock.seek(this._currentTime, now);
+      }
 
-      const tickDurationMs = 1000 / this._samplingFps;
+      const tickDurationMs = Math.max(0, 1000 / this._samplingFps - RAF_TICK_TOLERANCE_MS);
       if (now - this._lastTickWallMs < tickDurationMs) {
         return;
       }
 
       const epoch = this._playbackEpoch;
       this._lastTickWallMs = now;
-      const nextTime = this._clampToRange(this._clock.getTime(now));
+      const recordingEndNs = this._initialization ? toNano(this._initialization.end) : undefined;
       const currentNs = toNano(this._currentTime);
-      const nextNs = toNano(nextTime);
+      const proposedNextTime = this._clampToRange(this._clock.getTime(now));
+      const proposedNextNs = toNano(proposedNextTime);
+
+      const decision = this._pacer.evaluateTick({
+        nowMs: now,
+        currentTimeNs: currentNs,
+        proposedNextTimeNs: proposedNextNs,
+        speed: this._speed,
+        hasOrderedConsumers: this._hasOrderedConsumers(),
+        prefetchedCount: this._prefetchedMessages.length,
+        prefetchStartedAtMs: this._prefetchStartedAtMs,
+        recordingEndNs,
+      });
+      this._syncBackgroundReadGate();
+
+      if (decision.action === 'buffer') {
+        this._setBuffering(true);
+        this._clock.seek(this._currentTime, now);
+        this._ensurePlaybackPrefetch(epoch, this._currentTime, 1);
+        return;
+      }
+
+      const nextTime = fromNano(decision.nextTimeNs);
+      const nextNs = decision.nextTimeNs;
+
+      if (decision.action === 'pace') {
+        if (nextNs > currentNs) {
+          this._currentTime = nextTime;
+          this._notifyTimeSubscribers(this._currentTime);
+        }
+        this._clock.seek(this._currentTime, now);
+        this._drainPrefetchedMessages(this._currentTime);
+        this._ensurePlaybackPrefetch(epoch, this._currentTime, Math.max(1, 1000 / this._samplingFps));
+        this._maybeEmitPipelineState();
+        return;
+      }
+
+      if (decision.action === 'catchup') {
+        this._currentTime = nextTime;
+        this._clock.seek(this._currentTime, now);
+        this._drainPrefetchedMessages(this._currentTime);
+        this._notifyTimeSubscribers(this._currentTime);
+        await this._rebuildPlaybackCursorForward(epoch, this._currentTime);
+        this._maybeEmitPipelineState();
+        return;
+      }
+
       if (nextNs <= currentNs) {
+        this._ensurePlaybackPrefetch(epoch, this._currentTime, Math.max(1, 1000 / this._samplingFps));
         return;
       }
       const batchDurationMs = Math.max(1, Number(nextNs - currentNs) / 1e6);
       this._currentTime = nextTime;
-      this._clock.seek(this._currentTime, performance.now());
       this._drainPrefetchedMessages(this._currentTime);
-      this._scheduleStaleTopicsRefresh(now, epoch);
+      this._scheduleUnseenTopicsInitialFill(epoch);
 
       if (this._initialization && toNano(this._currentTime) >= toNano(this._initialization.end)) {
         if (this._isLooping) {
-          const loopEpoch = this._advancePlaybackEpoch();
           this._currentTime = this._initialization.start;
+          const loopEpoch = this._advancePlaybackEpoch({ clearDeliveredHistory: true });
           this._clock.seek(this._currentTime, performance.now());
           await this._closePlaybackCursor();
           if (!this._isPlaybackEpochCurrent(loopEpoch)) {
@@ -1420,18 +1504,50 @@ export class IterablePlayer implements Player {
     }
   }
 
+  private async _rebuildPlaybackCursorForward(epoch: number, targetTime: Time): Promise<void> {
+    if (!this._isPlaybackEpochCurrent(epoch)) return;
+    this._prefetchRequestId += 1;
+    this._prefetchPromise = undefined;
+    this._prefetchStartedAtMs = undefined;
+    this._immediateRefillCount = 0;
+    this._shouldRefillImmediately = false;
+    this._hasStarvedSibling = false;
+    this._prefetchedMessages = [];
+    this._emptyBatchStreak = 0;
+    this._cursorRebuildCount += 1;
+    this._syncBackgroundReadGate();
+    await this._closePlaybackCursor();
+    if (!this._isPlaybackEpochCurrent(epoch)) return;
+    // Re-anchor clock after cursor teardown so slow closes at 4x-10x do not cause a leap.
+    const resumedAt = performance.now();
+    this._clock.seek(this._currentTime, resumedAt);
+    this._lastTickWallMs = resumedAt;
+    void this._preparePlaybackBuffer();
+    this._ensurePlaybackPrefetch(epoch, targetTime, Math.max(1, 1000 / this._samplingFps));
+  }
+
   private _ensurePlaybackPrefetch(epoch: number, nextTime: Time, batchDurationMs: number): void {
+    const bufferFull = this._prefetchedMessages.length >= PLAYBACK_PREFETCH_MAX_MESSAGES;
+    const mustPollSlowSibling = this._hasStarvedSibling || this._isBuffering || this._pacer.pacing;
     if (
       this._prefetchPromise ||
-      this._prefetchedMessages.length >= PLAYBACK_PREFETCH_MAX_MESSAGES ||
+      this._pacer.cursorExhausted ||
+      (bufferFull && !mustPollSlowSibling) ||
       this._currentTopics().length === 0
     ) {
       return;
     }
     const requestId = ++this._prefetchRequestId;
-    const lookaheadMs = PLAYBACK_PREFETCH_AHEAD_MS * Math.max(1, this._emptyBatchStreak + 1);
-    const endTime = this._clampToRange(addMs(nextTime, lookaheadMs));
-    const durationMs = batchDurationMs + lookaheadMs;
+    const speedScale = Math.max(1, this._speed);
+    // Do not expand lookahead via _emptyBatchStreak while buffering/pacing or holding on a
+    // starved sibling (prevents a fast sibling in a combined session from filling the buffer).
+    const streakScale = mustPollSlowSibling ? 1 : Math.min(4, Math.max(1, this._emptyBatchStreak + 1));
+    const lookaheadMs = Math.round(PLAYBACK_PREFETCH_AHEAD_MS * speedScale * streakScale);
+    // When the main-thread buffer is already full while polling a slow/starved sibling, clamp
+    // endTime to the current playhead so fast siblings (already past playhead) return `ahead`
+    // without adding more buffered messages while the lagging sibling catches up.
+    const endTime = bufferFull ? nextTime : this._clampToRange(addMs(nextTime, lookaheadMs));
+    const durationMs = bufferFull ? batchDurationMs : batchDurationMs + lookaheadMs;
     this._prefetchStartedAtMs = performance.now();
     const promise = this._prefetchPlaybackBatch(epoch, requestId, endTime, durationMs);
     this._prefetchPromise = promise;
@@ -1440,9 +1556,21 @@ export class IterablePlayer implements Player {
       if (this._prefetchRequestId !== requestId) {
         return;
       }
+      const refillNow =
+        this._shouldRefillImmediately &&
+        this._isPlaying &&
+        !this._pageSuspended &&
+        this._immediateRefillCount < PLAYBACK_MAX_IMMEDIATE_REFILLS &&
+        this._prefetchedMessages.length < PLAYBACK_PREFETCH_LOW_WATER;
+      this._shouldRefillImmediately = false;
       this._prefetchPromise = undefined;
       this._prefetchStartedAtMs = undefined;
       this._syncBackgroundReadGate();
+      if (refillNow) {
+        this._immediateRefillCount += 1;
+        this._ensurePlaybackPrefetch(epoch, this._currentTime, Math.max(1, 1000 / this._samplingFps));
+        return;
+      }
       this._scheduleNextTick();
     });
   }
@@ -1502,21 +1630,44 @@ export class IterablePlayer implements Player {
       }
 
       const cursor = this._cursor;
-      const capacity = Math.max(1, PLAYBACK_PREFETCH_MAX_MESSAGES - this._prefetchedMessages.length);
-      const messages = await this._withSourceTimeout(
-        cursor.nextBatch(durationMs, {
-          endTime,
-          maxMessages: capacity,
-        }),
-        "playback nextBatch timed out",
-        undefined,
-        // The read the deadline gave up on may still fail for a real reason (a stalled range
-        // fails after 20 s or more): that reason replaces the timeout.
-        (err) => {
-          if (this._isPlaybackEpochCurrent(epoch) && cursor === this._cursor) this._noteSourceFailure(err);
-          else if (this._playbackProblemIsTimeout) this._noteSourceFailure(err);
-        },
-      );
+      const remainingCapacity = PLAYBACK_PREFETCH_MAX_MESSAGES - this._prefetchedMessages.length;
+      // When polling a slow/starved sibling while the buffer is full, `endTime` is clamped to
+      // `nextTime` so returned messages drain immediately without growing `_prefetchedMessages`.
+      const capacity = remainingCapacity > 0 ? remainingCapacity : 256;
+      const batchOptions = {
+        endTime,
+        maxMessages: capacity,
+      };
+      const onLateBatchError = (err: Error): void => {
+        if (this._isPlaybackEpochCurrent(epoch) && cursor === this._cursor) this._noteSourceFailure(err);
+        else if (this._playbackProblemIsTimeout) this._noteSourceFailure(err);
+      };
+      let messages: MessageEvent[];
+      let batchStatus: CursorBatchResult["status"] | "unknown_empty";
+      let readThroughTime: Time | undefined;
+      let batchTruncated = false;
+      let batchHasStarvedChild = false;
+      if (typeof cursor.nextBatchWithStatus === "function") {
+        const result = await this._withSourceTimeout(
+          cursor.nextBatchWithStatus(durationMs, batchOptions),
+          "playback nextBatch timed out",
+          undefined,
+          onLateBatchError,
+        );
+        messages = result.messages;
+        batchStatus = result.status;
+        readThroughTime = result.readThroughTime;
+        batchTruncated = result.truncated === true;
+        batchHasStarvedChild = result.hasStarvedChild === true;
+      } else {
+        messages = await this._withSourceTimeout(
+          cursor.nextBatch(durationMs, batchOptions),
+          "playback nextBatch timed out",
+          undefined,
+          onLateBatchError,
+        );
+        batchStatus = messages.length > 0 ? "data" : "unknown_empty";
+      }
       if (
         !this._isPlaybackEpochCurrent(epoch) ||
         this._prefetchRequestId !== requestId ||
@@ -1524,25 +1675,60 @@ export class IterablePlayer implements Player {
       ) {
         return;
       }
+      const nowMs = performance.now();
+      const recordingEndNs = this._initialization ? toNano(this._initialization.end) : undefined;
+      this._hasStarvedSibling = batchHasStarvedChild;
       if (messages.length === 0) {
-        this._recordEmptyBatch(performance.now());
+        this._pacer.onCursorFeedback({
+          status: batchStatus,
+          nowMs,
+          readThroughNs: readThroughTime ? toNano(readThroughTime) : undefined,
+          recordingEndNs,
+          hasStarvedChild: batchHasStarvedChild,
+        });
+        if (batchStatus === "ahead" || batchStatus === "exhausted") {
+          this._emptyBatchStreak = 0;
+          if (this._isBuffering) {
+            this._setBuffering(false);
+            this._clock.seek(this._currentTime, nowMs);
+          }
+          this._syncBackgroundReadGate();
+        } else {
+          this._recordEmptyBatch();
+        }
         return;
       }
 
+      let maxMessageNs = toNano(messages[0].receiveTime);
+      for (let i = 1; i < messages.length; i++) {
+        const msgNs = toNano(messages[i].receiveTime);
+        if (msgNs > maxMessageNs) maxMessageNs = msgNs;
+      }
+      this._pacer.onCursorFeedback({
+        status: "data",
+        nowMs,
+        maxMessageNs,
+        readThroughNs: readThroughTime ? toNano(readThroughTime) : undefined,
+        recordingEndNs,
+        hasStarvedChild: batchHasStarvedChild,
+      });
       this._emptyBatchStreak = 0;
-      this._emptyBatchStartedAtMs = undefined;
       this._prefetchedMessages.push(...messages);
       this._prefetchedMessages.sort(compareMessagesByReceiveTime);
       this._drainPrefetchedMessages(this._currentTime);
+      this._shouldRefillImmediately =
+        batchTruncated && !batchHasStarvedChild && this._prefetchedMessages.length < PLAYBACK_PREFETCH_LOW_WATER;
       this._noteSourceSuccess();
-      if (this._isBuffering) {
+      if (this._isBuffering && !batchHasStarvedChild) {
         this._setBuffering(false);
-        this._clock.seek(this._currentTime, performance.now());
+        this._clock.seek(this._currentTime, nowMs);
       }
+      this._syncBackgroundReadGate();
       if (this._debugEnabled) {
         console.debug("[Playback] nextBatch " + JSON.stringify({
           durationMs,
           count: messages.length,
+          status: batchStatus,
           currentTime: this._currentTime,
           bufferedMessages: this._prefetchedMessages.length,
         }));
@@ -1570,7 +1756,10 @@ export class IterablePlayer implements Player {
     if (count === 0) {
       return;
     }
-    this._distributeMessages(this._prefetchedMessages.splice(0, count));
+    this._distributeMessages(this._prefetchedMessages.splice(0, count), undefined, {
+      enforceMonotonic: true,
+      exemptOrdered: true,
+    });
     this._syncBackgroundReadGate();
   }
 
@@ -1800,9 +1989,8 @@ export class IterablePlayer implements Player {
     }
   }
 
-  private _recordEmptyBatch(nowMs: number): void {
+  private _recordEmptyBatch(): void {
     this._emptyBatchStreak += 1;
-    this._emptyBatchStartedAtMs ??= nowMs;
     this._state.progress = {
       ...this._state.progress,
       emptyBatchStreak: this._emptyBatchStreak,
@@ -1811,82 +1999,56 @@ export class IterablePlayer implements Player {
     };
   }
 
-  private _scheduleStaleTopicsRefresh(nowMs: number, epoch: number): void {
-    if (this._staleRefreshInFlight) {
-      return;
-    }
-    if (nowMs - this._lastStaleRefreshMs < STALE_TOPIC_REFRESH_COOLDOWN_MS) {
+  /**
+   * Performs at most one initial backfill per epoch for non-ordered topics that
+   * have never received a message yet (e.g. a latched topic like `/tf_static`
+   * when playback starts mid-recording without a prior paused backfill, or a
+   * newly mounted panel). Never runs periodically during playback so it cannot
+   * race with or contend against the forward playback cursor.
+   */
+  private _scheduleUnseenTopicsInitialFill(epoch: number): void {
+    if (this._unseenBackfillEpoch === epoch || this._isBuffering || this._pacer.pacing) {
       return;
     }
     const topics = this._currentTopics();
     if (topics.length === 0) {
       return;
     }
-    const nowNs = toNano(this._currentTime);
-    const staleTopics = topics.filter((topic) => {
-      // Ordered video streams (H.264/H.265 with mode="all") require contiguous
-      // GOP delivery from the playback cursor. Injecting a single backfill frame
-      // during a brief read stall delivers a stray P-frame past a gap, breaking
-      // the decoder's reference chain and triggering a 6-panel bootstrap storm.
-      if (this._isOrderedHighFrequencyTopic(topic)) return false;
-      // While the playback cursor is already buffering or prefetching, skip extra
-      // backfill reads for video cameras so they do not contend with playback or
-      // race older frames against incoming live batches.
-      if ((this._isBuffering || this._prefetchPromise != undefined) && this._isVideoHighFrequencyTopic(topic)) {
-        return false;
-      }
-      const lastNs = this._topicLastMessageNs.get(topic);
-      if (lastNs == null) return true;
-      return nowNs - lastNs > this._staleThresholdNsForTopic(topic);
-    });
-    if (staleTopics.length === 0) {
+    const unseenTopics = this._pacer.claimUnseenTopicsForInitialBackfill(topics, (topic) =>
+      this._isOrderedHighFrequencyTopic(topic),
+    );
+    if (unseenTopics.length === 0) {
       return;
     }
-    this._lastStaleRefreshMs = nowMs;
     const referenceTime = this._currentTime;
-    this._staleRefreshInFlight = true;
+    this._unseenBackfillEpoch = epoch;
     void (async () => {
       try {
-        const messages = await this._source.getBackfillMessages({
-          time: referenceTime,
-          topics: staleTopics,
-        });
+        const messages = await this._withSourceTimeout(
+          this._source.getBackfillMessages({
+            time: referenceTime,
+            topics: unseenTopics,
+          }),
+          "playback initial topic backfill timed out",
+        );
         if (!this._isPlaybackEpochCurrent(epoch)) {
           return;
         }
-        // Latched topics would otherwise
-        // get re-delivered on every refresh tick (~5 Hz), causing panels like
-        // the 3D/URDF renderer to rebuild from scratch and leak GPU buffers.
-        const freshMessages = this._filterAlreadyDeliveredMessages(messages);
-        if (freshMessages.length === 0) {
-          return;
-        }
-        this._distributeMessages(freshMessages, referenceTime);
-        if (this._debugEnabled) {
-          console.debug("[Playback] stale refresh " + JSON.stringify({
-            staleTopicCount: staleTopics.length,
-            messageCount: messages.length,
-            freshCount: freshMessages.length,
-            currentTime: this._currentTime,
-          }));
-        }
+        this._distributeMessages(messages, referenceTime, {
+          enforceMonotonic: true,
+          dropEqual: true,
+        });
       } catch (err) {
-        console.warn("IterablePlayer: stale topic refresh failed", err);
+        if (this._isPlaybackEpochCurrent(epoch)) {
+          this._pacer.releaseInitialBackfillClaim(unseenTopics);
+        }
+        console.warn("IterablePlayer: unseen topic initial fill failed", err);
       } finally {
-        this._staleRefreshInFlight = false;
+        if (this._unseenBackfillEpoch === epoch) {
+          this._unseenBackfillEpoch = undefined;
+        }
       }
     })();
-  }
-
-  private _staleThresholdNsForTopic(topic: string): bigint {
-    const stats = this._initialization?.topicStats[topic];
-    const frequency = stats?.frequency;
-    if (typeof frequency !== "number" || !Number.isFinite(frequency) || frequency <= 0) {
-      return BACKFILL_STALE_THRESHOLD_NS;
-    }
-    const topicPeriodNs = BigInt(Math.ceil(1_000_000_000 / frequency));
-    const topicThresholdNs = topicPeriodNs * BigInt(BACKFILL_STALE_TOPIC_PERIOD_MULTIPLIER);
-    return topicThresholdNs > BACKFILL_STALE_THRESHOLD_NS ? topicThresholdNs : BACKFILL_STALE_THRESHOLD_NS;
   }
 
   /**
@@ -2023,27 +2185,6 @@ export class IterablePlayer implements Player {
     const out: MessageEvent[] = [];
     for await (const batch of this.streamMessagesInTimeRange(args)) {
       out.push(...batch);
-    }
-    return out;
-  }
-
-  /**
-   * Drop messages whose receive time is at or before the most-recently distributed
-   * message on the same topic. This prevents async stale-topic backfills from
-   * re-publishing latched messages (e.g. `/robot_description`, `/tf_static`) or
-   * rewinding video/sensor panels backward when playback advances while a backfill
-   * read is still in flight.
-   */
-  private _filterAlreadyDeliveredMessages(
-    messages: MessageEvent[],
-  ): MessageEvent[] {
-    if (messages.length === 0) return messages;
-    const out: MessageEvent[] = [];
-    for (const msg of messages) {
-      const msgNs = toNano(msg.receiveTime);
-      const lastNs = this._topicLastMessageNs.get(msg.topic);
-      if (lastNs != null && msgNs <= lastNs) continue;
-      out.push(msg);
     }
     return out;
   }

@@ -148,11 +148,16 @@ export class WorkerSerializedSource implements ISourceHandle {
   }
 
   private _wrapCursor(cursor: IMessageCursor<unknown>): IMessageCursor<unknown> {
-    return {
+    const wrapped: IMessageCursor<unknown> = {
       next: () => this._raceWorkerFailure(cursor.next()),
       nextBatch: (durationMs, options) => this._raceWorkerFailure(cursor.nextBatch(durationMs, options)),
       end: () => this._raceWorkerFailure(cursor.end()),
     };
+    if (typeof cursor.nextBatchWithStatus === "function") {
+      wrapped.nextBatchWithStatus = (durationMs, options) =>
+        this._raceWorkerFailure(cursor.nextBatchWithStatus!(durationMs, options));
+    }
+    return wrapped;
   }
 
   private _wrapAbortableInitialize<T>(operation: Promise<T>): Promise<T> {

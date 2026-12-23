@@ -36,6 +36,10 @@ export function pinTransferableBuffer(buffer: ArrayBufferLike): void {
   }
 }
 
+export function isTransferableBufferPinned(buffer: ArrayBufferLike): boolean {
+  return buffer instanceof ArrayBuffer && pinnedBuffers.has(buffer);
+}
+
 interface BufferUsage {
   owner: number;
   sharedAcrossOwners: boolean;
