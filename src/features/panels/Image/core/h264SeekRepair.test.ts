@@ -423,4 +423,29 @@ describe('fetchH264BootstrapFrames', () => {
     expect(signals).toHaveLength(4);
     expect(signals.every((s) => s.aborted)).toBe(true);
   });
+
+  it('repairs seek targets for H.265/HEVC CompressedVideo streams starting at an IRAP frame', () => {
+    const hevcKey = new Uint8Array([
+      0, 0, 0, 1, 0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x21, 0x60, 0, 0, 3, 0, 0x90, 0, 0, 3, 0, 0, 3, 0, 0x7b,
+      0, 0, 0, 1, 0x42, 0x01, 0x01, 0x21, 0x60, 0, 0, 3, 0, 0x90, 0, 0, 3, 0, 0, 3, 0, 0x7b,
+      0, 0, 0, 1, 0x44, 0x01, 0xc1,
+      0, 0, 0, 1, 0x26, 0x01, 0xaf,
+    ]);
+    const hevcDelta = new Uint8Array([
+      0, 0, 0, 1, 0x4e, 0x01, 0x01,
+      0, 0, 0, 1, 0x02, 0x01, 0xd0,
+    ]);
+    const messages = [
+      makeEvent(1, hevcKey, 'h265'),
+      makeEvent(2, hevcDelta, 'h265'),
+      makeEvent(3, hevcDelta, 'h265'),
+      makeEvent(4, hevcDelta, 'h265'),
+    ];
+
+    const repair = selectH264SeekRepairFrames(messages, { sec: 3, nsec: 0 });
+    expect(repair.map((event) => event.receiveTime.sec)).toEqual([1, 2, 3]);
+
+    const live = trySelectLiveH264BootstrapFrames(messages, { sec: 1, nsec: 0 }, { requireSps: true });
+    expect(live.map((event) => event.receiveTime.sec)).toEqual([1, 2, 3, 4]);
+  });
 });

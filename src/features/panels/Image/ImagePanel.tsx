@@ -24,7 +24,7 @@ import {
   trySelectLiveH264BootstrapFrames,
 } from './core/h264SeekRepair';
 import { pushH264LiveEvent } from './core/h264LiveBuffer';
-import { isH264MessageEvent, toWorkerFrame } from './core/messageFrameAdapter';
+import { isVideoMessageEvent, toWorkerFrame } from './core/messageFrameAdapter';
 import { applyDepthTopicPreset } from './core/depthColorDefaults';
 import type { ImageConfig } from './defaults';
 import { TopicQuickPicker } from '../framework/TopicQuickPicker';
@@ -310,7 +310,7 @@ export const ImagePanel: React.FC<ImagePanelProps> = (props) => {
 
     const dispatchHighFrequencyBatch = (messages: RosMessageEvent[]) => {
       for (const event of messages) {
-        if (isH264MessageEvent(event)) {
+        if (isVideoMessageEvent(event)) {
           handleH264Frame(event);
         } else {
           postImageFrame(worker, event);
@@ -415,7 +415,7 @@ export const ImagePanel: React.FC<ImagePanelProps> = (props) => {
     };
 
     const handleMessage = (message: RosMessageEvent) => {
-      if (isH264MessageEvent(message)) {
+      if (isVideoMessageEvent(message)) {
         if (!h264OrderedModeRef.current) {
           void activateH264OrderedMode(message);
           return;

@@ -2,10 +2,13 @@ import type { MessageEvent as RosMessageEvent } from '@/core/types/ros';
 import type { ImageWorkerFrameEnvelope } from './imageWorkerProtocol';
 import {
   getCompressedFrameFormat,
+  getVideoCodecKindFromMessage,
   isCompressedFrameMessage,
   isH264CompressedFrameMessage,
   isRawImageMessage,
+  isVideoCompressedFrameMessage,
   prepareImageWorkerBytes,
+  type VideoCodecKind,
 } from './imageTypes';
 
 export type PreparedImageWorkerFrame = {
@@ -57,6 +60,25 @@ export function toWorkerFrame(
     };
   }
   return null;
+}
+
+export function isVideoMessageEvent(messageEvent: RosMessageEvent): boolean {
+  return isVideoCompressedFrameMessage(messageEvent.message);
+}
+
+export function getVideoMessageCodec(messageEvent: RosMessageEvent): VideoCodecKind | null {
+  return getVideoCodecKindFromMessage(messageEvent.message);
+}
+
+export function getVideoMessagePayload(messageEvent: RosMessageEvent): Uint8Array | null {
+  const message = messageEvent.message;
+  if (!isCompressedFrameMessage(message)) {
+    return null;
+  }
+  if (!isVideoCompressedFrameMessage(message)) {
+    return null;
+  }
+  return message.data;
 }
 
 export function isH264MessageEvent(messageEvent: RosMessageEvent): boolean {

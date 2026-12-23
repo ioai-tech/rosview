@@ -309,11 +309,13 @@ const RawMessageRow = React.memo(function RawMessageRow({
     >
       <button
         type="button"
-        className={`mr-1 inline-flex h-4 w-4 items-center justify-center rounded text-muted-foreground ${row.expandable ? 'hover:bg-muted hover:text-foreground' : 'opacity-0 pointer-events-none'}`}
+        tabIndex={row.expandable ? 0 : -1}
+        aria-hidden={!row.expandable}
+        className={`mr-1 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground ${row.expandable ? 'hover:bg-muted hover:text-foreground' : 'opacity-0 pointer-events-none'}`}
         onClick={handleToggle}
       >
         {row.expandable ? (
-          <ChevronRight className={`size-3 transition-transform ${expanded ? 'rotate-90' : ''}`} />
+          <ChevronRight className={`size-3 shrink-0 transition-transform ${expanded ? 'rotate-90' : ''}`} />
         ) : null}
       </button>
       {/* A row is one line: the key and the copy label never wrap, the value truncates. */}

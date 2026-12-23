@@ -125,4 +125,42 @@ describe('H.264 GOP queue selection', () => {
     expect(selected.resync).toBe(false);
     expect(selected.frames).toEqual(frames);
   });
+
+  it('tracks split H.265 VPS/SPS/PPS packets and selects the latest H.265 IRAP GOP', () => {
+    const vps = new Uint8Array([0, 0, 0, 1, 0x40, 0x01, 0x0c]);
+    const h265Sps = new Uint8Array([0, 0, 0, 1, 0x42, 0x01, 0x01]);
+    const h265Pps = new Uint8Array([0, 0, 0, 1, 0x44, 0x01, 0xc1]);
+    const h265Idr = new Uint8Array([0, 0, 0, 1, 0x26, 0x01, 0xaf]);
+    const h265Delta = new Uint8Array([0, 0, 0, 1, 0x02, 0x01, 0xd0]);
+
+    type HevcFrame = { id: string; data: Uint8Array; format: string };
+    const f = (id: string, data: Uint8Array): HevcFrame => ({ id, data, format: 'h265' });
+
+    let config: HevcFrame[] = [];
+    config = updateH264ConfigPackets(config, f('vps', vps));
+    config = updateH264ConfigPackets(config, f('sps', h265Sps));
+    config = updateH264ConfigPackets(config, f('pps', h265Pps));
+    expect(config.map(({ id }) => id)).toEqual(['vps', 'sps', 'pps']);
+
+    const frames = [
+      f('old-delta', h265Delta),
+      f('new-idr', h265Idr),
+      f('new-delta', h265Delta),
+    ];
+    const selected = selectLatestCompleteH264Gop(frames, config);
+    expect(selected.resync).toBe(true);
+    expect(selected.droppedFrames).toBe(1);
+    expect(selected.frames.map(({ id }) => id)).toEqual([
+      'vps',
+      'sps',
+      'pps',
+      'new-idr',
+      'new-delta',
+    ]);
+
+    // A subsequent split SPS/PPS update without repeating VPS must preserve the prior VPS.
+    config = updateH264ConfigPackets(config, f('sps-2', h265Sps));
+    config = updateH264ConfigPackets(config, f('pps-2', h265Pps));
+    expect(config.map(({ id }) => id)).toEqual(['vps', 'sps-2', 'pps-2']);
+  });
 });

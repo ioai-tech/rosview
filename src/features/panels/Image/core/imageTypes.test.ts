@@ -7,6 +7,7 @@ import {
   isH264CompressedFrameMessage,
   isImagePanelTopicSchema,
   isRawImageTopicSchema,
+  isVideoCompressedFrameMessage,
   normalizeCompressedMime,
   parseCompressedImageFormat,
   prepareImageWorkerBytes,
@@ -103,6 +104,16 @@ describe('isH264CompressedFrameMessage', () => {
         data: new Uint8Array([0]),
       }),
     ).toBe(false);
+    expect(getCompressedKind('h265')).toBe('h265');
+    expect(getCompressedKind('hevc')).toBe('h265');
+    expect(getCompressedKind('H.265')).toBe('h265');
+    expect(getCompressedKind('video/hevc')).toBe('h265');
+    expect(
+      isVideoCompressedFrameMessage({
+        format: 'h265',
+        data: new Uint8Array([0]),
+      }),
+    ).toBe(true);
     expect(getCompressedKind('vp9')).toBeNull();
   });
 });

@@ -1,7 +1,14 @@
-import { containsH264IdrNal, scanH264NalTypes } from './h264';
+import {
+  containsVideoIdrNal,
+  containsVideoSpsNal,
+  containsVideoVpsNal,
+  isVideoConfigOnly,
+  resolveVideoCodecFromFormat,
+} from './videoCodec';
 
 export interface H264QueueEntry {
   data: Uint8Array;
+  format?: string;
 }
 
 export interface H264GopSelection<T> {
@@ -26,22 +33,39 @@ export function applyH264HardLimit<T>(
     : { frames: [...frames], droppedFrames: 0, waitForIdr: false };
 }
 
-export function isH264ConfigOnly(data: Uint8Array): boolean {
-  const nalTypes = scanH264NalTypes(data);
-  const hasConfig = nalTypes.some((type) => type === 7 || type === 8);
-  const hasVcl = nalTypes.some((type) => type === 1 || type === 5);
-  return hasConfig && !hasVcl;
+export function isH264ConfigOnly(data: Uint8Array, format?: string): boolean {
+  return isVideoConfigOnly(resolveVideoCodecFromFormat(format), data);
 }
 
-/** Track the latest ordered SPS/PPS generation without collapsing split packets. */
+/** Track the latest ordered SPS/PPS (or VPS/SPS/PPS) generation without collapsing split packets. */
 export function updateH264ConfigPackets<T extends H264QueueEntry>(
   packets: readonly T[],
   frame: T,
 ): T[] {
-  if (!isH264ConfigOnly(frame.data)) {
+  const codec = resolveVideoCodecFromFormat(frame.format);
+  if (!isVideoConfigOnly(codec, frame.data)) {
     return [...packets];
   }
-  return scanH264NalTypes(frame.data).includes(7) ? [frame] : [...packets, frame];
+  if (codec === 'h265') {
+    if (containsVideoVpsNal('h265', frame.data)) {
+      return [frame];
+    }
+    if (
+      containsVideoSpsNal('h265', frame.data) &&
+      packets.some((packet) => containsVideoSpsNal('h265', packet.data))
+    ) {
+      // Preserve any preceding VPS-only packet when a new SPS/PPS generation
+      // arrives without repeating the VPS.
+      const vpsOnly = packets.filter(
+        (packet) =>
+          containsVideoVpsNal('h265', packet.data) &&
+          !containsVideoSpsNal('h265', packet.data),
+      );
+      return [...vpsOnly, frame];
+    }
+    return [...packets, frame];
+  }
+  return containsVideoSpsNal('h264', frame.data) ? [frame] : [...packets, frame];
 }
 
 /**
@@ -63,7 +87,8 @@ export function selectLatestCompleteH264Gop<T extends H264QueueEntry>(
     if (!forceResync) {
       return { frames: [...frames], droppedFrames: 0, resync: false };
     }
-    const idrContainsSps = scanH264NalTypes(frames[0].data).includes(7);
+    const codec = resolveVideoCodecFromFormat(frames[0].format);
+    const idrContainsSps = containsVideoSpsNal(codec, frames[0].data);
     return {
       frames: idrContainsSps ? [...frames] : [...fallbackConfig, ...frames],
       droppedFrames: 0,
@@ -71,12 +96,14 @@ export function selectLatestCompleteH264Gop<T extends H264QueueEntry>(
     };
   }
 
-  const idrNalTypes = scanH264NalTypes(frames[latestIdrIndex].data);
-  const inQueueConfig = idrNalTypes.includes(7)
+  const idrFrame = frames[latestIdrIndex];
+  const codec = resolveVideoCodecFromFormat(idrFrame.format);
+  const idrHasSps = containsVideoSpsNal(codec, idrFrame.data);
+  const inQueueConfig = idrHasSps
     ? []
-    : findLatestCompleteConfig(frames, latestIdrIndex);
+    : findLatestCompleteConfig(frames, latestIdrIndex, codec);
   const configFrames =
-    idrNalTypes.includes(7) || inQueueConfig.length > 0
+    idrHasSps || inQueueConfig.length > 0
       ? inQueueConfig
       : [...fallbackConfig];
   const selected = [...configFrames, ...frames.slice(latestIdrIndex)];
@@ -93,7 +120,9 @@ export function selectLatestCompleteH264Gop<T extends H264QueueEntry>(
 
 function findLatestH264IdrIndex<T extends H264QueueEntry>(frames: readonly T[]): number {
   for (let index = frames.length - 1; index >= 0; index -= 1) {
-    if (containsH264IdrNal(frames[index].data)) {
+    const frame = frames[index];
+    const codec = resolveVideoCodecFromFormat(frame.format);
+    if (containsVideoIdrNal(codec, frame.data)) {
       return index;
     }
   }
@@ -103,19 +132,36 @@ function findLatestH264IdrIndex<T extends H264QueueEntry>(frames: readonly T[]):
 function findLatestCompleteConfig<T extends H264QueueEntry>(
   frames: readonly T[],
   endIndex: number,
+  codec: 'h264' | 'h265',
 ): T[] {
-  let latestSpsIndex = -1;
-  for (let index = endIndex - 1; index >= 0; index -= 1) {
-    const frame = frames[index];
-    if (isH264ConfigOnly(frame.data) && scanH264NalTypes(frame.data).includes(7)) {
-      latestSpsIndex = index;
-      break;
+  let startIndex = -1;
+  if (codec === 'h265') {
+    for (let index = endIndex - 1; index >= 0; index -= 1) {
+      const frame = frames[index];
+      if (!isVideoConfigOnly('h265', frame.data)) {
+        continue;
+      }
+      if (containsVideoVpsNal('h265', frame.data)) {
+        startIndex = index;
+        break;
+      }
+      if (startIndex < 0 && containsVideoSpsNal('h265', frame.data)) {
+        startIndex = index;
+      }
+    }
+  } else {
+    for (let index = endIndex - 1; index >= 0; index -= 1) {
+      const frame = frames[index];
+      if (isVideoConfigOnly('h264', frame.data) && containsVideoSpsNal('h264', frame.data)) {
+        startIndex = index;
+        break;
+      }
     }
   }
-  if (latestSpsIndex < 0) {
+  if (startIndex < 0) {
     return [];
   }
   return frames
-    .slice(latestSpsIndex, endIndex)
-    .filter((frame) => isH264ConfigOnly(frame.data));
+    .slice(startIndex, endIndex)
+    .filter((frame) => isVideoConfigOnly(codec, frame.data));
 }
